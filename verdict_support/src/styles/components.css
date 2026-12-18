@@ -1,0 +1,304 @@
+/* Component layer: portfolio surfaces, the private vault and crypto feedback.
+   Naming follows the class names already used by the React components. */
+
+/* Portfolio header */
+.portfolio-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--vs-space-4);
+  min-width: 0;
+}
+
+.portfolio-avatar {
+  display: grid;
+  place-items: center;
+  flex: 0 0 clamp(2.75rem, 2.2rem + 1.5vw, 3.5rem);
+  width: clamp(2.75rem, 2.2rem + 1.5vw, 3.5rem);
+  aspect-ratio: 1;
+  border: 1px solid var(--line);
+  border-radius: var(--vs-radius-lg);
+  background: linear-gradient(145deg, color-mix(in srgb, var(--accent-soft) 65%, var(--surface)), var(--surface-soft));
+  color: var(--brand-strong);
+  font-family: var(--vs-font-display);
+  font-size: var(--vs-text-xl);
+  font-weight: var(--vs-weight-black);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 45%), var(--vs-shadow-sm);
+}
+
+.portfolio-header > div:last-of-type {
+  min-width: 0;
+}
+
+.portfolio-header h2 {
+  margin: 0;
+  color: var(--ink);
+  font-family: var(--vs-font-display);
+  font-size: var(--vs-text-xl);
+  line-height: var(--vs-leading-tight);
+  letter-spacing: -0.02em;
+}
+
+.portfolio-header p {
+  max-width: 60ch;
+  margin: var(--vs-space-1) 0 0;
+  color: var(--muted);
+  font-size: var(--vs-text-sm);
+  line-height: var(--vs-leading-normal);
+}
+
+.portfolio-header .status-badge {
+  margin-left: auto;
+}
+
+/* Metric cards */
+.metric-card {
+  position: relative;
+  display: grid;
+  gap: var(--vs-space-2);
+  overflow: hidden;
+  padding: var(--vs-space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--vs-radius-lg);
+  background: var(--surface);
+  box-shadow: var(--vs-shadow-sm);
+}
+
+.metric-card::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 3px;
+  background: linear-gradient(90deg, var(--brand), var(--accent));
+  opacity: 0.75;
+}
+
+.metric-label {
+  color: var(--muted);
+  font-size: var(--vs-text-2xs);
+  font-weight: var(--vs-weight-black);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.metric-value {
+  color: var(--brand-strong);
+  font-family: var(--vs-font-display);
+  font-size: var(--vs-text-2xl);
+  font-weight: var(--vs-weight-black);
+  line-height: 1;
+}
+
+.metric-note {
+  color: var(--muted);
+  font-size: var(--vs-text-xs);
+  line-height: var(--vs-leading-snug);
+  overflow-wrap: anywhere;
+}
+
+/* Vault, export and history surfaces */
+.portfolio-vault,
+.portfolio-export,
+.portfolio-history {
+  padding: var(--vs-space-5);
+  border: 1px solid var(--line);
+  border-radius: var(--vs-radius-xl);
+  background: var(--surface);
+  box-shadow: var(--vs-shadow-sm);
+}
+
+.portfolio-vault {
+  background:
+    radial-gradient(120% 120% at 0% 0%, color-mix(in srgb, var(--accent-soft) 38%, transparent), transparent 55%),
+    var(--surface);
+}
+
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .portfolio-vault {
+    background:
+      radial-gradient(120% 120% at 0% 0%, color-mix(in srgb, var(--accent-soft) 38%, transparent), transparent 55%),
+      var(--vs-glass-background);
+    border-color: var(--vs-glass-border);
+    -webkit-backdrop-filter: blur(var(--vs-glass-blur));
+    backdrop-filter: blur(var(--vs-glass-blur));
+  }
+}
+
+.vault-header,
+.export-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--vs-space-2);
+  margin-bottom: var(--vs-space-4);
+}
+
+.vault-header h3,
+.export-header h3,
+.portfolio-history h3 {
+  margin: 0;
+  color: var(--ink);
+  font-family: var(--vs-font-display);
+  font-size: var(--vs-text-lg);
+  line-height: var(--vs-leading-snug);
+}
+
+.vault-header span,
+.export-header span {
+  color: var(--muted);
+  font-size: var(--vs-text-xs);
+  line-height: var(--vs-leading-snug);
+}
+
+.portfolio-export .button + .button {
+  margin-top: var(--vs-space-2);
+}
+
+/* Debate history */
+.history-list {
+  display: grid;
+}
+
+.history-item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--vs-space-3);
+  padding: var(--vs-space-3) 0;
+  border-top: 1px solid var(--line);
+}
+
+.history-item:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.history-item > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.history-item b {
+  color: var(--ink);
+  font-size: var(--vs-text-sm);
+  line-height: var(--vs-leading-snug);
+}
+
+.history-item span,
+.history-item time {
+  color: var(--muted);
+  font-size: var(--vs-text-xs);
+}
+
+.history-item time {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.portfolio-view .empty {
+  margin: 0;
+  padding: var(--vs-space-4);
+  border: 1px dashed var(--line);
+  border-radius: var(--vs-radius-md);
+  color: var(--muted);
+  font-size: var(--vs-text-sm);
+  text-align: center;
+}
+
+/* Encryption and decryption feedback */
+.crypto-status {
+  --crypto-tone: var(--muted);
+  --crypto-surface: var(--surface-raised);
+  display: flex;
+  align-items: flex-start;
+  gap: var(--vs-space-3);
+  margin-top: var(--vs-space-3);
+  padding: var(--vs-space-3) var(--vs-space-4);
+  border: 1px solid color-mix(in srgb, var(--crypto-tone) 28%, var(--line));
+  border-radius: var(--vs-radius-md);
+  background: color-mix(in srgb, var(--crypto-surface) 88%, transparent);
+  color: var(--ink);
+  font-size: var(--vs-text-xs);
+  line-height: var(--vs-leading-snug);
+}
+
+.crypto-status::before {
+  content: "";
+  flex: 0 0 0.5rem;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-top: 0.35em;
+  border-radius: 50%;
+  background: var(--crypto-tone);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--crypto-tone) 18%, transparent);
+}
+
+.crypto-status > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.crypto-status strong {
+  font-size: var(--vs-text-xs);
+  font-weight: var(--vs-weight-black);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.crypto-status span {
+  color: var(--muted);
+}
+
+.crypto-status[data-state="busy"] {
+  --crypto-tone: var(--vs-color-warning-text);
+  --crypto-surface: var(--vs-color-warning-surface);
+}
+
+.crypto-status[data-state="success"] {
+  --crypto-tone: var(--vs-color-success-text);
+  --crypto-surface: var(--vs-color-success-surface);
+}
+
+.crypto-status[data-state="error"] {
+  --crypto-tone: var(--vs-color-danger-text);
+  --crypto-surface: var(--vs-color-danger-surface);
+}
+
+/* Compact state pill */
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  padding: 0.35em 0.7em;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-radius: var(--vs-radius-pill);
+  background: var(--surface-soft);
+  color: var(--brand-strong);
+  font-size: var(--vs-text-2xs);
+  font-weight: var(--vs-weight-black);
+  letter-spacing: 0.06em;
+  line-height: 1;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.status-badge::before {
+  content: "";
+  width: 0.45em;
+  height: 0.45em;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.status-badge[data-state="unlocked"] {
+  background: var(--success-bg);
+  color: var(--vs-color-success-text);
+}
+
+.status-badge[data-state="error"] {
+  background: var(--error-bg);
+  color: var(--vs-color-danger-text);
+}

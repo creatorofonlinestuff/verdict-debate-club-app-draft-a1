@@ -1,0 +1,11 @@
+{
+  "name": "verdict-support-workspace",
+  "private": true,
+  "scripts": {
+    "setup": "npm --prefix verdict_support install",
+    "dev": "npm --prefix verdict_support run dev",
+    "start": "npm --prefix verdict_support start",
+    "build": "npm --prefix verdict_support run build",
+    "test": "npm --prefix verdict_support test"
+  }
+}

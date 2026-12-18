@@ -1,0 +1,6 @@
+verdict_support/node_modules/
+verdict_support/dist/
+verdict_support/.env
+verdict_support/.env.*
+!verdict_support/.env.example
+verdict_support/.local-data/

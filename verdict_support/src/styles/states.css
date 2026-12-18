@@ -1,0 +1,58 @@
+/* Interaction states for the new component layer. */
+
+.metric-card,
+.crypto-status,
+.status-badge {
+  transition:
+    transform var(--vs-duration-base) var(--vs-ease-standard),
+    box-shadow var(--vs-duration-base) var(--vs-ease-standard),
+    border-color var(--vs-duration-base) var(--vs-ease-standard),
+    background-color var(--vs-duration-base) var(--vs-ease-standard),
+    color var(--vs-duration-base) var(--vs-ease-standard);
+}
+
+@media (hover: hover) {
+  .metric-card:hover {
+    transform: translateY(-2px);
+    border-color: color-mix(in srgb, var(--brand) 35%, var(--line));
+    box-shadow: var(--vs-shadow-md);
+  }
+}
+
+.crypto-status:focus-visible {
+  outline: 2px solid var(--vs-color-focus);
+  outline-offset: 2px;
+}
+
+.crypto-status[data-state="busy"] {
+  cursor: progress;
+}
+
+.crypto-status[data-state="busy"]::before {
+  animation: crypto-pulse 1.2s var(--vs-ease-standard) infinite;
+}
+
+.crypto-status[data-state="error"] {
+  border-style: dashed;
+}
+
+@keyframes crypto-pulse {
+  50% {
+    opacity: 0.35;
+    transform: scale(0.82);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .metric-card,
+  .crypto-status,
+  .crypto-status::before,
+  .status-badge {
+    animation: none;
+    transition: none;
+  }
+
+  .metric-card:hover {
+    transform: none;
+  }
+}

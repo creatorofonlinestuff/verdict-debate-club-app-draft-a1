@@ -1,0 +1,111 @@
+/* Design tokens: the single source of truth for the modernized layer.
+   Namespaced with --vs- so they never collide with the legacy theme vars. */
+:root {
+  /* Typography */
+  --vs-font-sans: "DM Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --vs-font-display: Manrope, "DM Sans", system-ui, sans-serif;
+  --vs-font-mono: ui-monospace, "Cascadia Code", "SFMono-Regular", Consolas, monospace;
+
+  --vs-text-2xs: clamp(0.5rem, 0.48rem + 0.1vw, 0.5625rem);
+  --vs-text-xs: clamp(0.5625rem, 0.53rem + 0.16vw, 0.6875rem);
+  --vs-text-sm: clamp(0.6875rem, 0.64rem + 0.24vw, 0.8125rem);
+  --vs-text-md: clamp(0.8125rem, 0.75rem + 0.31vw, 1rem);
+  --vs-text-lg: clamp(1rem, 0.9rem + 0.5vw, 1.25rem);
+  --vs-text-xl: clamp(1.25rem, 1.1rem + 0.75vw, 1.75rem);
+  --vs-text-2xl: clamp(1.5rem, 1.25rem + 1.25vw, 2.25rem);
+  --vs-text-3xl: clamp(1.75rem, 1.4rem + 1.75vw, 3rem);
+
+  --vs-leading-tight: 1.15;
+  --vs-leading-snug: 1.35;
+  --vs-leading-normal: 1.55;
+  --vs-leading-relaxed: 1.7;
+
+  --vs-weight-regular: 400;
+  --vs-weight-medium: 600;
+  --vs-weight-bold: 700;
+  --vs-weight-black: 800;
+
+  /* Spacing, on a 4px base */
+  --vs-space-1: 0.25rem;
+  --vs-space-2: 0.5rem;
+  --vs-space-3: 0.75rem;
+  --vs-space-4: 1rem;
+  --vs-space-5: 1.25rem;
+  --vs-space-6: 1.5rem;
+  --vs-space-7: 2rem;
+  --vs-space-8: 2.5rem;
+  --vs-space-9: 3rem;
+  --vs-space-10: 4rem;
+  --vs-space-11: 5rem;
+  --vs-space-12: 6rem;
+
+  /* Radii */
+  --vs-radius-xs: 0.375rem;
+  --vs-radius-sm: 0.5rem;
+  --vs-radius-md: 0.75rem;
+  --vs-radius-lg: 1rem;
+  --vs-radius-xl: 1.25rem;
+  --vs-radius-2xl: 1.5rem;
+  --vs-radius-pill: 999px;
+
+  /* Elevation */
+  --vs-shadow-sm: 0 1px 2px rgb(23 26 49 / 6%), 0 1px 1px rgb(23 26 49 / 4%);
+  --vs-shadow-md: 0 6px 16px rgb(23 26 49 / 8%), 0 2px 4px rgb(23 26 49 / 5%);
+  --vs-shadow-lg: 0 18px 42px rgb(23 26 49 / 14%), 0 4px 10px rgb(23 26 49 / 6%);
+  --vs-shadow-focus: 0 0 0 3px color-mix(in srgb, var(--brand) 20%, transparent);
+
+  /* Stacking layers */
+  --vs-z-base: 0;
+  --vs-z-raised: 1;
+  --vs-z-sticky: 10;
+  --vs-z-overlay: 40;
+  --vs-z-modal: 50;
+  --vs-z-toast: 60;
+
+  /* Motion */
+  --vs-duration-fast: 120ms;
+  --vs-duration-base: 180ms;
+  --vs-duration-slow: 280ms;
+  --vs-ease-standard: cubic-bezier(0.2, 0.7, 0.25, 1);
+  --vs-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* Semantic aliases resolved against the active theme */
+  --vs-color-canvas: var(--canvas);
+  --vs-color-surface: var(--surface);
+  --vs-color-surface-raised: var(--surface-raised);
+  --vs-color-surface-soft: var(--surface-soft);
+  --vs-color-field: var(--field);
+  --vs-color-text: var(--ink);
+  --vs-color-muted: var(--muted);
+  --vs-color-line: var(--line);
+  --vs-color-brand: var(--brand);
+  --vs-color-brand-strong: var(--brand-strong);
+  --vs-color-accent: var(--accent);
+  --vs-color-accent-soft: var(--accent-soft);
+  --vs-color-deep: var(--deep);
+
+  /* Feedback */
+  --vs-color-success-surface: var(--success-bg);
+  --vs-color-success-text: #146133;
+  --vs-color-danger-surface: var(--error-bg);
+  --vs-color-danger-text: #7c3541;
+  --vs-color-warning-surface: #f6ecd8;
+  --vs-color-warning-text: #6b4b16;
+  --vs-color-info-surface: color-mix(in srgb, var(--surface-soft) 70%, var(--surface));
+  --vs-color-info-text: var(--brand-strong);
+  --vs-color-focus: #aa8bd4;
+
+  /* Surfaces */
+  --vs-glass-background: color-mix(in srgb, var(--surface) 78%, transparent);
+  --vs-glass-border: color-mix(in srgb, var(--line) 70%, transparent);
+  --vs-glass-blur: 14px;
+
+  /* Layout */
+  --vs-container: 1510px;
+  --vs-gutter: clamp(0.875rem, 0.5rem + 2vw, 3.25rem);
+  --vs-grid-gap: clamp(0.5rem, 0.35rem + 0.6vw, 0.875rem);
+  --vs-breakpoint-sm: 35rem;
+  --vs-breakpoint-md: 48rem;
+  --vs-breakpoint-lg: 64rem;
+  --vs-breakpoint-xl: 90rem;
+}

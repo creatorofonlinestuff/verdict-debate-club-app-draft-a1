@@ -1,0 +1,27 @@
+# Security status
+
+## Local development mode implemented
+
+- Local email accounts use Node `scrypt` with a random per-account salt; plaintext passwords are not stored.
+- The server issues a random, HTTP-only, same-site session cookie and stores only its SHA-256 hash. Sessions expire after 14 days.
+- Same-origin API requests, server-side role checks, input length/score validation, one-use expiring invite codes and basic in-memory rate limits are implemented.
+- Mentor data endpoints return records only for students assigned by a club organiser. Students can read and write their own records; club organisers can manage their own club.
+- Local SQLite data is stored under `.local-data/`, ignored by Git, and stays on the machine.
+
+Local SQLite mode is intended for local development and product evaluation. It is not hardened for internet deployment or approved for real school records. The rate limiter is process-memory based; there is no email delivery, password recovery, account verification, backup, audit log, encrypted-at-rest database, or managed key rotation.
+
+## Supabase mode implemented, not verified
+
+- When configured, Supabase Auth handles sessions and the browser receives only the project URL and anon key.
+- The foundation migration enables RLS and adds ownership/assignment policies for the tables it currently defines.
+- Supabase password, Google and Microsoft authentication depend on project and provider configuration.
+
+## Required before using real student data
+
+- Configure a staging Supabase project and run cross-user RLS attack tests, including role escalation, invite reuse, assigned/unassigned mentor access, feedback sharing, and account switching.
+- Review and extend the Supabase schema/RLS for criteria-based grades before using those workflows with Supabase. Those rubric APIs currently run in local SQLite mode.
+- Configure password policy, email confirmation and recovery, redirect allowlists, provider tenant restrictions, monitoring, retention, backups and deletion procedures.
+- Threat-model account creation and invitation delivery, add persistent rate limiting and audit controls, and review cookie and deployment settings for the target host.
+- Complete independent privacy, security and age-appropriate-use review and obtain school approval.
+
+Do not treat a successful TypeScript build as a security review. Never commit `.env` or expose Supabase service-role, Gemini, search or Maps secrets to the browser.

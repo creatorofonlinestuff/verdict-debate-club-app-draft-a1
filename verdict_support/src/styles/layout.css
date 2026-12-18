@@ -1,0 +1,63 @@
+/* Page scaffolding for the portfolio workspace. Fluid from mobile to
+   ultra-wide, using Grid plus container queries for the inner forms. */
+.portfolio-view {
+  display: grid;
+  gap: var(--vs-space-5);
+  container-type: inline-size;
+}
+
+.portfolio-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: var(--vs-grid-gap);
+}
+
+.vault-unlock,
+.vault-notes {
+  display: grid;
+  gap: var(--vs-space-3);
+}
+
+.portfolio-vault,
+.portfolio-export,
+.portfolio-history {
+  min-width: 0;
+}
+
+@container (min-width: 34rem) {
+  .vault-unlock {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: end;
+  }
+
+  .vault-unlock .button {
+    width: auto;
+  }
+}
+
+@media (min-width: 64rem) {
+  .portfolio-view {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    align-items: start;
+  }
+
+  .portfolio-header,
+  .portfolio-metrics,
+  .portfolio-history {
+    grid-column: 1 / -1;
+  }
+
+  .portfolio-vault {
+    grid-column: span 7;
+  }
+
+  .portfolio-export {
+    grid-column: span 5;
+  }
+}
+
+@media (min-width: 90rem) {
+  .portfolio-metrics {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}

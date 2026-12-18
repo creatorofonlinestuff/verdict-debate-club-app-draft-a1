@@ -1,0 +1,55 @@
+/* Active color themes. Loaded after the legacy base so these values keep
+   winning the cascade exactly as they did inside comfort.css. */
+:root,
+:root[data-theme="garden"] {
+  color-scheme: light;
+  --canvas: #dce6db;
+  --surface: #e9efe7;
+  --surface-raised: #dfe8dc;
+  --surface-soft: #cfcee3;
+  --field: #e2eae0;
+  --ink: #26362d;
+  --muted: #576b5e;
+  --line: #c2d0c0;
+  --brand: #3e6557;
+  --brand-strong: #146133;
+  --accent: #d99ae0;
+  --accent-soft: #cfcee3;
+  --deep: #294b3f;
+  --success-bg: #d5e6d6;
+  --error-bg: #f1e2e3;
+}
+:root[data-theme="rose"] {
+  --canvas: #eadde3;
+  --surface: #f2e9ed;
+  --surface-raised: #eadfe5;
+  --surface-soft: #fdddf2;
+  --field: #f0e4ea;
+  --ink: #35282d;
+  --muted: #75636b;
+  --line: #d4bec9;
+  --brand: #952334;
+  --brand-strong: #220217;
+  --accent: #8ab63a;
+  --accent-soft: #fdddf2;
+  --deep: #220217;
+  --success-bg: #e3ead9;
+  --error-bg: #f4dfe3;
+}
+:root[data-theme="dusk"] {
+  --canvas: #dfd8e0;
+  --surface: #ebe5ec;
+  --surface-raised: #ded5e1;
+  --surface-soft: #d5c7d8;
+  --field: #e7dfe8;
+  --ink: #171a31;
+  --muted: #70636c;
+  --line: #cbbdce;
+  --brand: #725775;
+  --brand-strong: #592736;
+  --accent: #b99faf;
+  --accent-soft: #cbb9cf;
+  --deep: #3a2a22;
+  --success-bg: #e0e8dd;
+  --error-bg: #f0e1e3;
+}
