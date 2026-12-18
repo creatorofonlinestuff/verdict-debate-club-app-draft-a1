@@ -116,10 +116,13 @@ test('sealed motions, room RBAC, authoritative clocks, POI limits and ballot pub
     }
 
     const releaseAt = Date.now() + 120_000;
-    const sealed = await callApi<{ id: string; releaseAt: string }>(url, `/api/rooms/${roomId}/motions`, { method: 'POST', body: { motion: MOTION, releaseAt }, cookie: organizer.cookie });
+    const sealed = await callApi<{ id: string; releaseAt: string; keySize: number }>(url, `/api/rooms/${roomId}/motions`, { method: 'POST', body: { motion: MOTION, releaseAt, keySize: 1024 }, cookie: organizer.cookie });
     assert.equal(sealed.response.status, 201, JSON.stringify(sealed.value));
     assert.equal(sealed.value.releaseAt, new Date(releaseAt).toISOString());
+    assert.equal(sealed.value.keySize, 1024);
     assertNoMotionLeak(sealed.value);
+    const badKeySize = await callApi<{ error: string }>(url, `/api/rooms/${roomId}/motions`, { method: 'POST', body: { motion: MOTION, releaseAt, keySize: 256 }, cookie: organizer.cookie });
+    assert.equal(badKeySize.response.status, 400);
 
     const anonymous = await callApi<{ error: string }>(url, `/api/rooms/${roomId}`);
     assert.equal(anonymous.response.status, 401);

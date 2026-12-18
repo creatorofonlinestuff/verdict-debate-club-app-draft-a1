@@ -3,12 +3,14 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { spawn } from 'node:child_process';
-import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
+import { createDecipheriv, createHash, randomBytes, randomUUID, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { createServer as createViteServer, loadEnv } from 'vite';
 import { motionCatalog } from './motion-catalog.js';
 import { argon2id } from 'hash-wasm';
 import { DEBATE_FORMATS, applyRoomAction, createRoomTimerState, normalizeFormatId, parseRoomTimerState, timerSnapshot } from './shared/debate-formats.js';
+import { createMotionVault } from './shared/motion-vault.mjs';
+import { DEFAULT_INTEGRITY_MODE, INTEGRITY_EVENTS, INTEGRITY_MODES, applyIntegrityEvent, integritySnapshot, parseIntegrityState, setIntegrityMode, unlockIntegrityState } from './shared/round-integrity.js';
 
 const scrypt = promisify(scryptCallback);
 const runtimeEnv = loadEnv(process.env.NODE_ENV === 'production' ? 'production' : 'development', process.cwd(), '');
@@ -51,6 +53,8 @@ const motionVaultKey = (() => {
     return key;
   }
 })();
+
+const motionVault = await createMotionVault(motionVaultKey);
 database.exec(`
   pragma journal_mode = WAL;
   pragma foreign_keys = ON;
@@ -170,6 +174,23 @@ database.exec(`
   create index if not exists room_roles_user_idx on room_roles(user_id);
   create index if not exists room_pois_room_idx on room_pois(room_id,created_at desc);
   create index if not exists room_ballots_room_idx on room_ballots(room_id);
+  create table if not exists room_integrity_settings (
+    room_id text primary key references debate_rooms(id) on delete cascade,
+    mode text not null default 'SOFT_LOCK_DETERRENT' check(mode in ('OPEN','SOFT_LOCK_DETERRENT','STRICT_PROCTOR')),
+    updated_at integer not null
+  );
+  create table if not exists room_integrity (
+    room_id text not null references debate_rooms(id) on delete cascade,
+    user_id text not null references users(id) on delete cascade,
+    state text not null, updated_at integer not null,
+    primary key(room_id,user_id)
+  );
+  create table if not exists room_integrity_log (
+    id text primary key,
+    room_id text not null references debate_rooms(id) on delete cascade,
+    subject_id text, actor_id text, event text not null, detail text, created_at integer not null
+  );
+  create index if not exists room_integrity_log_idx on room_integrity_log(room_id,created_at desc);
 `);
 
 const skills = [
@@ -297,15 +318,16 @@ function requireStudentAccess(user, studentId) {
 const ROOM_ROLES = ['chair', 'wing', 'debater', 'spectator'];
 const roomStreams = new Map();
 
-function sealSecret(plaintext, context) {
-  const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', motionVaultKey, iv);
-  cipher.setAAD(Buffer.from(context, 'utf8'));
-  const ciphertext = Buffer.concat([cipher.update(String(plaintext), 'utf8'), cipher.final()]);
-  return ['v1', iv.toString('base64url'), cipher.getAuthTag().toString('base64url'), ciphertext.toString('base64url')].join('.');
+function sealSecret(plaintext, context, keySize = 512) {
+  return motionVault.seal(plaintext, context, { keySize });
 }
 
 function openSecret(serialized, context) {
+  if (String(serialized ?? '').startsWith('mv1.')) return motionVault.open(serialized, context);
+  return openLegacySecret(serialized, context);
+}
+
+function openLegacySecret(serialized, context) {
   const parts = String(serialized ?? '').split('.');
   if (parts.length !== 4 || parts[0] !== 'v1') throw new Error('Unsupported sealed payload.');
   const iv = Buffer.from(parts[1], 'base64url');
@@ -437,6 +459,31 @@ function normalizeBallot(input, room) {
     comments: String(input.comments ?? '').slice(0, 4000),
     oralAdjudication: String(input.oralAdjudication ?? '').slice(0, 4000),
   };
+}
+
+function roomIntegrityMode(roomId) {
+  return prepared('select mode from room_integrity_settings where room_id=?').get(roomId)?.mode ?? DEFAULT_INTEGRITY_MODE;
+}
+
+function roomIntegrityState(roomId, userId) {
+  const mode = roomIntegrityMode(roomId);
+  const row = prepared('select state from room_integrity where room_id=? and user_id=?').get(roomId, userId);
+  return { ...parseIntegrityState(row?.state ?? null, mode), mode };
+}
+
+function saveRoomIntegrityState(roomId, userId, state) {
+  prepared('insert into room_integrity(room_id,user_id,state,updated_at) values(?,?,?,?) on conflict(room_id,user_id) do update set state=excluded.state,updated_at=excluded.updated_at')
+    .run(roomId, userId, JSON.stringify(state), Number(state.updatedAt) || Date.now());
+}
+
+function logIntegrity(roomId, entry) {
+  prepared('insert into room_integrity_log(id,room_id,subject_id,actor_id,event,detail,created_at) values(?,?,?,?,?,?,?)')
+    .run(randomUUID(), roomId, entry.subjectId ?? null, entry.actorId ?? null, entry.event, entry.detail ?? null, Date.now());
+}
+
+function integritySubjects(roomId) {
+  return prepared("select rr.user_id,u.display_name from room_roles rr join users u on u.id=rr.user_id where rr.room_id=? and rr.role='debater' order by u.display_name").all(roomId)
+    .map(row => ({ user_id: row.user_id, display_name: row.display_name, integrity: integritySnapshot(roomIntegrityState(roomId, row.user_id)) }));
 }
 
 function validateText(value, label, min, max) {
@@ -1480,16 +1527,60 @@ async function handleApi(request, response) {
           prepared('insert into room_roles(room_id,user_id,role,created_at) values(?,?,?,?) on conflict(room_id,user_id) do update set role=excluded.role').run(room.id, targetId, role, now());
           return json(response, 200, { room_id: room.id, user_id: targetId, role });
         }
+        if (tail.length === 1 && tail[0] === 'integrity' && method === 'GET') {
+          const mode = roomIntegrityMode(room.id);
+          if (access.role === 'debater') return json(response, 200, { mode, mine: integritySnapshot(roomIntegrityState(room.id, user.id)) });
+          if (!(access.role === 'chair' || access.role === 'wing' || access.canManage)) throw Object.assign(new Error('Integrity tracking is only visible to judges, debaters and organisers.'), { status: 403 });
+          const log = prepared('select id,subject_id,actor_id,event,detail,created_at from room_integrity_log where room_id=? order by created_at desc limit 50').all(room.id);
+          return json(response, 200, { mode, subjects: integritySubjects(room.id), log });
+        }
+        if (tail.length === 2 && tail[0] === 'integrity' && tail[1] === 'mode' && method === 'POST') {
+          if (!(access.role === 'chair' || access.canManage)) throw Object.assign(new Error('Only the chair judge or tournament director can change the integrity mode.'), { status: 403 });
+          const form = await body(request);
+          const mode = String(form.mode ?? '');
+          if (!INTEGRITY_MODES.includes(mode)) throw Object.assign(new Error(`Choose an integrity mode: ${INTEGRITY_MODES.join(', ')}.`), { status: 400 });
+          prepared('insert into room_integrity_settings(room_id,mode,updated_at) values(?,?,?) on conflict(room_id) do update set mode=excluded.mode,updated_at=excluded.updated_at').run(room.id, mode, Date.now());
+          logIntegrity(room.id, { actorId: user.id, event: 'mode_changed', detail: mode });
+          broadcastRoomEvent(room.id, 'integrity', { roomId: room.id, mode });
+          return json(response, 200, { mode });
+        }
+        if (tail.length === 2 && tail[0] === 'integrity' && tail[1] === 'event' && method === 'POST') {
+          if (access.role !== 'debater') throw Object.assign(new Error('Only debaters can report integrity events.'), { status: 403 });
+          const form = await body(request);
+          const type = String(form.type ?? '');
+          if (!INTEGRITY_EVENTS.includes(type)) throw Object.assign(new Error(`Unknown integrity event. Allowed: ${INTEGRITY_EVENTS.join(', ')}.`), { status: 400 });
+          const current = roomIntegrityState(room.id, user.id);
+          if (current.locked) throw Object.assign(new Error('This round is locked. Ask the chair judge to unlock it.'), { status: 409 });
+          const next = applyIntegrityEvent(current, type, Date.now());
+          saveRoomIntegrityState(room.id, user.id, next);
+          logIntegrity(room.id, { subjectId: user.id, actorId: user.id, event: next.lastEvent, detail: String(form.detail ?? '').slice(0, 300) || null });
+          broadcastRoomEvent(room.id, 'integrity', { roomId: room.id, subjectId: user.id, mode: next.mode, strikes: next.strikes, locked: next.locked });
+          return json(response, 200, { integrity: integritySnapshot(next) });
+        }
+        if (tail.length === 2 && tail[0] === 'integrity' && tail[1] === 'unlock' && method === 'POST') {
+          if (!(access.role === 'chair' || access.canManage)) throw Object.assign(new Error('Only the chair judge or tournament director can unlock a debater.'), { status: 403 });
+          const form = await body(request);
+          const subjectId = String(form.user_id ?? '');
+          if (!prepared("select 1 from room_roles where room_id=? and user_id=? and role='debater'").get(room.id, subjectId)) throw Object.assign(new Error('That debater is not assigned to this room.'), { status: 400 });
+          const current = roomIntegrityState(room.id, subjectId);
+          const next = unlockIntegrityState(current, Date.now());
+          saveRoomIntegrityState(room.id, subjectId, next);
+          logIntegrity(room.id, { subjectId, actorId: user.id, event: 'unlocked', detail: `strikes=${current.strikes}` });
+          broadcastRoomEvent(room.id, 'integrity', { roomId: room.id, subjectId, mode: next.mode, strikes: next.strikes, locked: false });
+          return json(response, 200, { integrity: integritySnapshot(next) });
+        }
         if (tail.length === 1 && tail[0] === 'motions' && method === 'POST') {
           if (!(access.canManage || access.role === 'chair')) throw Object.assign(new Error('Only the organiser or chair can seal a motion.'), { status: 403 });
           const form = await body(request);
           const motion = validateText(form.motion, 'Motion', 5, 600);
           const releaseAt = Math.floor(Number(form.releaseAt));
           if (!Number.isFinite(releaseAt) || releaseAt < 0) throw Object.assign(new Error('Choose a valid release time.'), { status: 400 });
+          const keySize = Number(form.keySize ?? 512);
+          if (keySize !== 512 && keySize !== 1024) throw Object.assign(new Error('Key material must be 512 or 1024 bytes.'), { status: 400 });
           const id = randomUUID();
           prepared('insert into room_motions(id,room_id,sealed_payload,release_at,created_by,created_at) values(?,?,?,?,?,?)')
-            .run(id, room.id, sealSecret(motion, `motion:${room.id}:${id}:${releaseAt}`), releaseAt, user.id, now());
-          return json(response, 201, { id, releaseAt: new Date(releaseAt).toISOString() });
+            .run(id, room.id, sealSecret(motion, `motion:${room.id}:${id}:${releaseAt}`, keySize), releaseAt, user.id, now());
+          return json(response, 201, { id, releaseAt: new Date(releaseAt).toISOString(), keySize });
         }
         if (tail.length === 3 && tail[0] === 'motions' && tail[2] === 'release' && method === 'POST') {
           if (!(access.canManage || access.role === 'chair')) throw Object.assign(new Error('Only the organiser or chair can release a motion.'), { status: 403 });
