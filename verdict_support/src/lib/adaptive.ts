@@ -125,7 +125,6 @@ export function diagnosePatterns(
   observations: Observation[],
   skills: { id: string; name: string }[],
   debates: DebateInput[],
-  now = Date.now(),
 ): DiagnosticPattern[] {
   const skillById = new Map(skills.map(s => [s.id, s]));
   const patterns: DiagnosticPattern[] = [];

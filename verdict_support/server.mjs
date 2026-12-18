@@ -1153,6 +1153,29 @@ async function handleApi(request, response) {
       if (!reply) throw Object.assign(new Error('The coach did not return a response. Try a shorter prompt.'), { status: 502 });
       return json(response, 200, { reply });
     }
+    if (method === 'POST' && path === '/api/palette/generate') {
+      limitRate(request, 'palette', 20, 60 * 60 * 1000);
+      const form = await body(request);
+      const prompt = validateText(form.prompt, 'Palette idea', 3, 200);
+      const reply = await askModel({
+        systemInstruction: [
+          'You are a colour designer for a school debate club web app.',
+          'Return ONLY a JSON object: {"name":"Short palette name","colors":["#RRGGBB","#RRGGBB","#RRGGBB","#RRGGBB"]}.',
+          'Give exactly four opaque 6-digit hex colours: one very dark, one dark, one vivid mid tone and one very light.',
+          'They must work as an interface palette with readable dark text on light surfaces. No other keys and no prose.',
+        ].join(' '),
+        conversation: `Design a palette for: ${prompt}`,
+        maxTokens: 200,
+        unavailableMessage: 'The AI colour designer is not configured on this server.',
+      });
+      const parsedPalette = extractJsonObject(reply);
+      const colors = Array.isArray(parsedPalette?.colors) ? parsedPalette.colors.map(color => String(color).trim().toUpperCase()) : [];
+      if (!parsedPalette || colors.length !== 4 || colors.some(color => !/^#[0-9A-F]{6}$/.test(color))) {
+        throw Object.assign(new Error('The colour designer did not return a usable palette. Try a different idea.'), { status: 502 });
+      }
+      const name = String(parsedPalette.name ?? 'AI palette').trim().slice(0, 60) || 'AI palette';
+      return json(response, 200, { palette: { name, colors } });
+    }
     if (method === 'GET' && path === '/api/paper/list') {
       const paperUser = currentUser(request);
       requireRole(paperUser, ['student']);

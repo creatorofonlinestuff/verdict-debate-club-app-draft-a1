@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, type FormEvent } from 'react';
 import { generateBadgeDataUri } from '../lib/badge-generator';
-import { eveningNudge, uploadConfirmation, instantExamArtifactPrompt, FORGETTING_CURVE_STATS } from '../lib/stats-reminders';
+import { eveningNudge, instantExamArtifactPrompt, FORGETTING_CURVE_STATS } from '../lib/stats-reminders';
 
 type UploadedNote = {
   id: string;
@@ -38,8 +38,6 @@ export function StudyVault({ displayName, studentId, notes: initialNotes, onNote
     setUploadCount(notes.length);
   }, [notes]);
 
-  const lastUpload = notes[0];
-
   const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const f = event.target.files?.[0];
     if (!f) return;
@@ -50,7 +48,8 @@ export function StudyVault({ displayName, studentId, notes: initialNotes, onNote
       const text = e.target?.result as string;
       setPreviewText(text.slice(0, 500));
     };
-    reader.readAsText(f).catch(() => {});
+    reader.onerror = () => setPreviewText('');
+    reader.readAsText(f);
   };
 
   const handleUpload = (event: FormEvent<HTMLFormElement>) => {

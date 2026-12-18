@@ -6,7 +6,7 @@ import { VoiceTextarea } from '../ComfortTools';
 
 export type PortfolioDebate = { id: string; motion: string; format: string | null; debated_on: string };
 export type PortfolioReflection = { id: string; debate_id: string | null; went_well: string | null; difficult: string | null; learned: string | null; next_step: string | null; created_at: string };
-export type PortfolioGoal = { id: string; title: string; skill_id: string | null; status: string; reason: string | null; created_at: string };
+export type PortfolioGoal = { id: string; title: string; skill_id: string | null; status: string; reason?: string | null; created_at?: string };
 
 type PortfolioProps = {
   displayName: string;
@@ -34,7 +34,7 @@ export function PortfolioView({ displayName, userId, createdAt, debates, reflect
   });
 
   const skillById = new Map(skills.map(s => [s.id, s]));
-  const vaultAad = `verdict-vault:${userId}:${createdAt}`;
+  const vaultAad = `verdict-vault:${userId}`;
 
   function lockVault() {
     setVaultLocked(true);

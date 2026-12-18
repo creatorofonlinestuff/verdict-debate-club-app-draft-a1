@@ -86,8 +86,6 @@ export function generateStudyBadge(seed: string, size: number = 128): string {
   const accessory = ACCESSORIES[rng.nextRange(ACCESSORIES.length)];
   const palette = COLOR_PALETTES[rng.nextRange(COLOR_PALETTES.length)];
 
-  const scale = size / 128;
-
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 128 128" role="img" aria-label="Study badge">
     <defs>
       <style>

@@ -88,6 +88,13 @@ body { color: var(--ink); }
 .theme-swatches i { display: block; width: 16px; height: 20px; border: 1px solid #00000012; border-radius: 6px; margin-right: -5px; }
 .auth-topline .theme-picker summary { padding: 7px 9px; font-size: 9px; }
 .auth-topline .theme-picker summary b { display: none; }
+.theme-options { max-height: min(72vh, 560px); overflow-y: auto; }
+.palette-generator { display: grid; gap: 7px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.palette-generator > label { color: var(--muted); font-size: 10px; }
+.palette-generator-row { display: flex; gap: 6px; }
+.palette-generator-row input { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--field); color: var(--ink); padding: 8px; font: inherit; font-size: 10px; }
+.palette-generator-row .button { flex: 0 0 auto; padding: 8px 10px; font-size: 10px; }
+.palette-note { margin: 0; color: var(--muted); font-size: 9px; }
 .header-right { gap: 12px; }
 .voice-field { display: grid; gap: 4px; }
 .voice-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; margin-top: 1px; }

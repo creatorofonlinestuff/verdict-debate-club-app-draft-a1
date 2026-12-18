@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import type { Skill } from './lib/supabase';
+import type { Observation, Skill } from './lib/supabase';
 import type { MotionPreferences, MotionWithSkills, MotionRecommendation } from './lib/recommendation';
 import { localApi } from './lib/local-api';
 import { VoiceTextarea } from './ComfortTools';
-import { COACH_PERSONAS, getCoachPersona, buildPersonaSystemInstruction, type CoachPersona } from './lib/coach-personas';
-import { estimateSkill, diagnosePatterns, type DiagnosticPattern, type ReflectionInput, type DebateInput, registerMotionsForDiagnosis } from './lib/adaptive';
-import { getFormatConfig, type DebateFormatConfig } from './lib/timers';
+import { COACH_PERSONAS, getCoachPersona } from './lib/coach-personas';
+import { diagnosePatterns, type DiagnosticPattern, type ReflectionInput, type DebateInput, registerMotionsForDiagnosis } from './lib/adaptive';
+import { getFormatConfig } from './lib/timers';
 
 type PracticeMode = 'motion-briefing' | 'case-building' | 'rebuttal' | 'cross-examination' | 'speech-feedback' | 'research-plan' | 'exam-paper' | 'answer-grading';
 type CoachTurn = { role: 'learner' | 'coach'; text: string };
@@ -33,7 +33,7 @@ const feelingOptions = [
 ] as const;
 
 export function CoachWorkspace({
-  displayName, motions, skills, goals, debates, reflections, observations, preferences, recommendation, accessToken, coachPersonaId, onPersonaChange, formatPreference,
+  displayName, motions, skills, goals, debates, reflections, observations, preferences, recommendation, accessToken, coachPersonaId, onPersonaChange, formatPreference, onFormatPreferenceChange,
 }: {
   displayName: string;
   motions: MotionWithSkills[];
@@ -48,11 +48,12 @@ export function CoachWorkspace({
   coachPersonaId?: string;
   onPersonaChange?: (id: string) => void;
   formatPreference?: string | null;
+  onFormatPreferenceChange?: (format: string | null) => void;
 }) {
   registerMotionsForDiagnosis(motions.map(m => ({ wording: m.wording, skill_ids: m.skill_ids })));
 
   const formatConfig = getFormatConfig(formatPreference);
-  const persona = getCoachPersona(coachPersonaId);
+  const persona = getCoachPersona(coachPersonaId ?? 'supportive');
 
   const suggestedMotion = recommendation?.motion.wording ?? motions[0]?.wording ?? '';
   const [motion, setMotion] = useState(suggestedMotion);
@@ -226,7 +227,7 @@ export function CoachWorkspace({
 
         <div className="coach-section-heading"><span className="coach-step">01</span><div><p className="eyebrow">SET YOUR PRACTICE</p><h3>Make it yours</h3></div></div>
         <label className="field">Debate format <span className="muted-inline">{formatConfig.name}</span>
-          <select value={formatPreference ?? ''} onChange={event => { /* format preference saved elsewhere */ }}>
+          <select value={formatPreference ?? ''} onChange={event => onFormatPreferenceChange?.(event.target.value || null)}>
             <option value="">Any format</option>
             <option value="World Schools">World Schools</option>
             <option value="British Parliamentary">British Parliamentary</option>

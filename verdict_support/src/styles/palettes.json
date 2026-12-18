@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-19",
+  "palettes": [
+    { "id": "plum-current", "name": "Plum Current", "source": "figma", "tags": ["dark", "cool"], "colors": ["#462A4A", "#308DC5", "#E5D5E7", "#1F1221"] },
+    { "id": "harbour-pine", "name": "Harbour Pine", "source": "figma", "tags": ["dark", "cool"], "colors": ["#1F4C3F", "#328FA9", "#2E2938", "#25389D"] },
+    { "id": "slate-mint", "name": "Slate Mint", "source": "figma", "tags": ["dark", "calm"], "colors": ["#2F3341", "#BED5CE", "#2C2B9C", "#D6ACE7"] },
+    { "id": "ember-navy", "name": "Ember Navy", "source": "figma", "tags": ["warm", "energetic"], "colors": ["#B06327", "#021F36", "#054F8A", "#59D152"] },
+    { "id": "forest-oxblood", "name": "Forest Oxblood", "source": "figma", "tags": ["dark", "earthy"], "colors": ["#364E31", "#401108", "#3F645C", "#371F2B"] },
+    { "id": "neon-meadow", "name": "Neon Meadow", "source": "figma", "tags": ["bright", "playful"], "colors": ["#13F121", "#E3F5B3", "#8579CD", "#91C45F"] },
+    { "id": "crimson-iris", "name": "Crimson Iris", "source": "figma", "tags": ["light", "bold"], "colors": ["#E4E7F6", "#C6243A", "#797034", "#4859C4"] },
+    { "id": "indigo-moss", "name": "Indigo Moss", "source": "figma", "tags": ["dark", "muted"], "colors": ["#341923", "#1B2965", "#647613", "#89AF83"] },
+    { "id": "candy-aqua", "name": "Candy Aqua", "source": "figma", "tags": ["light", "playful"], "colors": ["#FEDCF6", "#2C8CAA", "#FFFFFF", "#FB65D7"] },
+    { "id": "orchid-gold", "name": "Orchid Gold", "source": "figma", "tags": ["vivid", "warm"], "colors": ["#5073DC", "#803A98", "#D3A620", "#A0BC4E"] }
+  ]
+}
