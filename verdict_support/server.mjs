@@ -7,6 +7,7 @@ import { createHash, randomBytes, randomUUID, scrypt as scryptCallback, timingSa
 import { DatabaseSync } from 'node:sqlite';
 import { createServer as createViteServer, loadEnv } from 'vite';
 import { motionCatalog } from './motion-catalog.js';
+import { argon2id } from 'hash-wasm';
 
 const scrypt = promisify(scryptCallback);
 const runtimeEnv = loadEnv(process.env.NODE_ENV === 'production' ? 'production' : 'development', process.cwd(), '');
@@ -243,11 +244,61 @@ function validatePassword(value) {
   return password;
 }
 
-// Fixed, non-secret salt used only to spend the same scrypt time when a
-// login email does not exist, so response timing does not reveal accounts.
-const DUMMY_SALT = 'verdict-timing-equaliser-salt-v1';
+const ARGON2_COST = Object.freeze({ memorySize: 65536, iterations: 3, parallelism: 4, hashLength: 32 });
+const ARGON2_PREFIX = '$argon2id$';
+const DUMMY_ARGON2_SALT = new Uint8Array(16);
+
+async function hashLocalPassword(password) {
+  return argon2id({
+    password: String(password).slice(0, 200),
+    salt: randomBytes(16),
+    ...ARGON2_COST,
+    outputType: 'encoded',
+  });
+}
+
+function parseArgon2Hash(encoded) {
+  const value = String(encoded ?? '');
+  if (!value.startsWith(ARGON2_PREFIX)) return null;
+  const match = /^\$argon2id\$v=19\$m=(\d{1,7}),t=(\d{1,2}),p=(\d{1,2})\$([A-Za-z0-9+/]+)\$([A-Za-z0-9+/]+)$/.exec(value);
+  if (!match) return null;
+  const memorySize = Number(match[1]);
+  const iterations = Number(match[2]);
+  const parallelism = Number(match[3]);
+  const salt = Buffer.from(match[4], 'base64');
+  const expected = Buffer.from(match[5], 'base64');
+  if (memorySize < 8 || memorySize > 1048576 || memorySize < 8 * parallelism) return null;
+  if (iterations < 1 || iterations > 10 || parallelism < 1 || parallelism > 16) return null;
+  if (salt.length < 8 || salt.length > 64 || expected.length < 16 || expected.length > 64) return null;
+  return { memorySize, iterations, parallelism, salt, expected };
+}
+
+async function verifyLocalPassword(password, encodedHash) {
+  if (!password) return false;
+  const parsed = parseArgon2Hash(encodedHash);
+  if (!parsed) return false;
+  const candidate = await argon2id({
+    password: String(password ?? '').slice(0, 200),
+    salt: parsed.salt,
+    memorySize: parsed.memorySize,
+    iterations: parsed.iterations,
+    parallelism: parsed.parallelism,
+    hashLength: parsed.expected.length,
+    outputType: 'binary',
+  });
+  const actual = Buffer.from(candidate);
+  return actual.length === parsed.expected.length && timingSafeEqual(actual, parsed.expected);
+}
+
 async function spendLoginTime(password) {
-  try { await scrypt(String(password || '').slice(0, 200), DUMMY_SALT, 64); } catch { /* timing only */ }
+  try {
+    await argon2id({
+      password: String(password || '').slice(0, 200),
+      salt: DUMMY_ARGON2_SALT,
+      ...ARGON2_COST,
+      outputType: 'binary',
+    });
+  } catch { /* timing only */ }
 }
 
 function validateScore(value) {
@@ -978,14 +1029,13 @@ async function handleApi(request, response) {
         if (!invite) throw Object.assign(new Error('That invitation code has expired or has already been used.'), { status: 400 });
       }
       if (prepared('select 1 from users where email=?').get(email)) throw Object.assign(new Error('An account with this email already exists. Sign in instead.'), { status: 409 });
-      const salt = randomBytes(16).toString('hex');
-      const passwordHash = (await scrypt(password, salt, 64)).toString('hex');
+      const passwordHash = await hashLocalPassword(password);
       const userId = randomUUID();
       const clubId = clubName ? randomUUID() : invite?.club_id ?? null;
       const role = clubName ? 'club_admin' : invite?.role ?? 'student';
       database.exec('begin immediate');
       try {
-        prepared('insert into users(id,email,display_name,role,club_id,password_salt,password_hash,created_at) values(?,?,?,?,?,?,?,?)').run(userId, email, displayName, role, clubId, salt, passwordHash, now());
+        prepared('insert into users(id,email,display_name,role,club_id,password_salt,password_hash,created_at) values(?,?,?,?,?,?,?,?)').run(userId, email, displayName, role, clubId, '', passwordHash, now());
         if (clubName) {
           prepared('insert into clubs(id,name,owner_id,created_at) values(?,?,?,?)').run(clubId, clubName, userId, now());
           prepared('insert into club_memberships(club_id,user_id,role,created_at) values(?,?,?,?)').run(clubId, userId, role, now());
@@ -1007,14 +1057,22 @@ async function handleApi(request, response) {
       const password = String(form.password || '');
       const user = prepared('select id,email,display_name,role,club_id,password_salt,password_hash from users where email=?').get(email);
       if (!user || password.length > 200) {
-        // Spend equivalent scrypt time for unknown emails / oversized input
-        // so timing cannot be used to enumerate accounts. Same message.
         await spendLoginTime(password);
         throw Object.assign(new Error('Email or password did not match.'), { status: 401 });
       }
-      const actual = await scrypt(password, user.password_salt, 64);
-      const expected = Buffer.from(user.password_hash, 'hex');
-      if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) throw Object.assign(new Error('Email or password did not match.'), { status: 401 });
+      let passwordMatches = false;
+      if (parseArgon2Hash(user.password_hash)) {
+        passwordMatches = await verifyLocalPassword(password, user.password_hash);
+      } else {
+        const actual = await scrypt(password, user.password_salt, 64);
+        const expected = Buffer.from(user.password_hash, 'hex');
+        passwordMatches = actual.length === expected.length && timingSafeEqual(actual, expected);
+        if (passwordMatches) {
+          const upgraded = await hashLocalPassword(password);
+          prepared('update users set password_hash=?, password_salt=? where id=?').run(upgraded, '', user.id);
+        }
+      }
+      if (!passwordMatches) throw Object.assign(new Error('Email or password did not match.'), { status: 401 });
       const requestedRole = form.role;
       if (requestedRole && requestedRole !== user.role && !(requestedRole === 'mentor' && user.role === 'club_admin')) throw Object.assign(new Error('Choose the sign-in space linked to this account.'), { status: 403 });
       const safe = safeUser(user);

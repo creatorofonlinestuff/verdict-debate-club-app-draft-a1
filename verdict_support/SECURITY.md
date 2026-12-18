@@ -2,7 +2,8 @@
 
 ## Local development mode implemented
 
-- Local email accounts use Node `scrypt` with a random per-account salt; plaintext passwords are not stored.
+- Local email accounts use Argon2id (OWASP parameters: 64 MiB memory, 3 iterations, 4 lanes) with a random 16-byte per-account salt; plaintext passwords are not stored. Legacy scrypt hashes are verified once and transparently re-hashed on successful login.
+- The private notes vault derives its 256-bit key with Argon2id and seals notes with AES-256-GCM (fresh 96-bit IV per call, 128-bit authentication tag, context-bound AAD, versioned envelope).
 - The server issues a random, HTTP-only, same-site session cookie and stores only its SHA-256 hash. Sessions expire after 14 days.
 - Same-origin API requests, server-side role checks, input length/score validation, one-use expiring invite codes and basic in-memory rate limits are implemented.
 - Mentor data endpoints return records only for students assigned by a club organiser. Students can read and write their own records; club organisers can manage their own club.

@@ -15,7 +15,7 @@ npm run dev
 
 Or from the parent project folder, run `npm run setup` once and then `npm run dev`. Open the `http://localhost:5173` address printed in the terminal. Keep that terminal open. Press `Ctrl+C` to stop the server.
 
-Local accounts use email and password. The server stores a scrypt password hash, an HTTP-only session cookie, and application records in `.local-data/verdict-support.sqlite`. That file is local to this computer and is ignored by Git. It is not cloud synced or backed up by the app. Local account recovery emails are not sent; do not use this local mode for real school records or production accounts.
+Local accounts use email and password. The server stores an Argon2id password hash (OWASP parameters: 64 MiB, 3 iterations, 4 lanes), an HTTP-only session cookie, and application records in `.local-data/verdict-support.sqlite`. That file is local to this computer and is ignored by Git. It is not cloud synced or backed up by the app. Local account recovery emails are not sent; do not use this local mode for real school records or production accounts.
 
 ### First club setup
 

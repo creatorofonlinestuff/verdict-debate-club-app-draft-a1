@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import type { Skill } from '../lib/supabase';
 import type { Observation } from '../lib/supabase';
-import { encrypt, deriveSalt } from '../lib/encryption';
+import { openWithPassphrase, sealWithPassphrase } from '../lib/crypto';
 import { VoiceTextarea } from '../ComfortTools';
 
 export type PortfolioDebate = { id: string; motion: string; format: string | null; debated_on: string };
@@ -34,27 +34,44 @@ export function PortfolioView({ displayName, userId, createdAt, debates, reflect
   });
 
   const skillById = new Map(skills.map(s => [s.id, s]));
-  const salt = deriveSalt(userId, createdAt);
+  const vaultAad = `verdict-vault:${userId}:${createdAt}`;
 
   function lockVault() {
     setVaultLocked(true);
+    setVaultPassphrase('');
+    setNotes('');
     setVaultStatus({ state: 'idle', message: 'Vault locked. Unlock it to read or save private notes.' });
   }
 
-  function unlockVault(event: FormEvent<HTMLFormElement>) {
+  async function unlockVault(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!vaultPassphrase) return;
-    setVaultLocked(false);
-    setVaultStatus({ state: 'success', message: 'Vault unlocked for this session. Notes never leave this device.' });
+    let stored: string | null = null;
+    try { stored = localStorage.getItem(`verdict-vault:${userId}`); } catch { stored = null; }
+    if (!stored) {
+      setVaultLocked(false);
+      setVaultStatus({ state: 'success', message: 'Vault unlocked for this session. Notes never leave this device.' });
+      return;
+    }
+    setVaultStatus({ state: 'busy', message: 'Deriving your key and unlocking the saved note…' });
+    try {
+      const opened = await openWithPassphrase(stored, vaultPassphrase, vaultAad);
+      setNotes(opened);
+      setVaultLocked(false);
+      setVaultStatus({ state: 'success', message: 'Saved note decrypted. It never left this device.' });
+    } catch {
+      setVaultStatus({ state: 'error', message: 'That passphrase could not unlock the saved note. Check it and try again.' });
+    }
   }
 
-  function saveEncryptedNote(event: FormEvent<HTMLFormElement>) {
+  async function saveEncryptedNote(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!vaultPassphrase || vaultLocked) return;
+    setVaultStatus({ state: 'busy', message: 'Deriving your key and encrypting the note…' });
     try {
-      const encrypted = encrypt(notes, vaultPassphrase, salt);
-      localStorage.setItem(`verdict-vault:${userId}`, encrypted);
-      setVaultStatus({ state: 'success', message: 'Note encrypted and saved to this device.' });
+      const sealed = await sealWithPassphrase(notes, vaultPassphrase, vaultAad);
+      localStorage.setItem(`verdict-vault:${userId}`, sealed);
+      setVaultStatus({ state: 'success', message: 'Note sealed with AES-256-GCM and saved to this device.' });
     } catch {
       setVaultStatus({ state: 'error', message: 'The note could not be encrypted or saved. Check that local storage is available.' });
     }

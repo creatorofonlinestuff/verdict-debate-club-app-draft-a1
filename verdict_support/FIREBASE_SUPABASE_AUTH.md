@@ -15,7 +15,7 @@ setup checklists, and the hardening that shipped with it.
 | Google / Microsoft popup UX | Firebase Auth (when `VITE_FIREBASE_*` is set), otherwise Supabase OAuth |
 | Sessions, token refresh | Supabase (`verdict-support-auth` storage key, PKCE flow) |
 | Profiles, roles, clubs, all workspace data | Supabase Postgres + Row Level Security |
-| Local (no cloud config) accounts | `server.mjs` SQLite + scrypt, unchanged API |
+| Local (no cloud config) accounts | `server.mjs` SQLite + Argon2id, unchanged API |
 
 Flow for social sign-in with Firebase configured (`src/lib/auth.ts`):
 
@@ -76,7 +76,7 @@ than duplicating passwords in the browser.
   `student` — roles remain administrator-provisioned; `protect_profile_role`
   is unchanged).
 - **Local server**: same password policy on sign-up, and login spends equal
-  scrypt time for unknown emails (timing anti-enumeration), with an
+  Argon2id time for unknown emails (timing anti-enumeration), with an
   identical error message.
 
 ## Supabase setup checklist
