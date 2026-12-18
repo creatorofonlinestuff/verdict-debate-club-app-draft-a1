@@ -1,13 +1,14 @@
 ﻿import { createServer } from 'node:http';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { spawn } from 'node:child_process';
-import { createHash, randomBytes, randomUUID, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID, scrypt as scryptCallback, timingSafeEqual } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { createServer as createViteServer, loadEnv } from 'vite';
 import { motionCatalog } from './motion-catalog.js';
 import { argon2id } from 'hash-wasm';
+import { DEBATE_FORMATS, applyRoomAction, createRoomTimerState, normalizeFormatId, parseRoomTimerState, timerSnapshot } from './shared/debate-formats.js';
 
 const scrypt = promisify(scryptCallback);
 const runtimeEnv = loadEnv(process.env.NODE_ENV === 'production' ? 'production' : 'development', process.cwd(), '');
@@ -27,6 +28,29 @@ const supabaseAnonKey = serverEnv('VITE_SUPABASE_ANON_KEY').trim();
 const dataDirectory = resolve(process.env.VERDICT_DATA_DIR || join(process.cwd(), '.local-data'));
 mkdirSync(dataDirectory, { recursive: true });
 const database = new DatabaseSync(join(dataDirectory, 'verdict-support.sqlite'));
+
+// Motion vault key: MOTION_VAULT_KEY (64 hex chars or base64, 32 bytes) in
+// production. Local mode generates a per-install key file instead of shipping
+// a hardcoded secret. Never sent to the browser.
+const motionVaultKey = (() => {
+  const configured = serverEnv('MOTION_VAULT_KEY').trim();
+  if (configured) {
+    const key = /^[0-9a-f]{64}$/i.test(configured) ? Buffer.from(configured, 'hex') : Buffer.from(configured, 'base64');
+    if (key.length !== 32) throw new Error('MOTION_VAULT_KEY must be 32 bytes, encoded as 64 hex characters or base64.');
+    return key;
+  }
+  const keyPath = join(dataDirectory, 'motion-vault.key');
+  try {
+    const key = readFileSync(keyPath);
+    if (key.length !== 32) throw new Error('The local motion vault key file is corrupted. Delete it and restart to generate a new key, or set MOTION_VAULT_KEY.');
+    return key;
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+    const key = randomBytes(32);
+    writeFileSync(keyPath, key, { mode: 0o600 });
+    return key;
+  }
+})();
 database.exec(`
   pragma journal_mode = WAL;
   pragma foreign_keys = ON;
@@ -106,6 +130,46 @@ database.exec(`
   create index if not exists debate_student_idx on debates(student_id,debated_on desc);
   create index if not exists goals_student_idx on goals(student_id,status,created_at desc);
   create index if not exists assignment_mentor_idx on mentor_assignments(mentor_id);
+  create table if not exists debate_rooms (
+    id text primary key, club_id text not null references clubs(id) on delete cascade,
+    name text not null, format text not null, created_by text not null references users(id), created_at text not null
+  );
+  create table if not exists room_roles (
+    room_id text not null references debate_rooms(id) on delete cascade,
+    user_id text not null references users(id) on delete cascade,
+    role text not null check(role in ('chair','wing','debater','spectator')),
+    created_at text not null, primary key(room_id,user_id)
+  );
+  create table if not exists room_motions (
+    id text primary key, room_id text not null references debate_rooms(id) on delete cascade,
+    sealed_payload text not null, release_at integer not null,
+    created_by text not null references users(id), created_at text not null
+  );
+  create table if not exists room_timer_state (
+    room_id text primary key references debate_rooms(id) on delete cascade,
+    state text not null, updated_at integer not null
+  );
+  create table if not exists room_pois (
+    id text primary key, room_id text not null references debate_rooms(id) on delete cascade,
+    user_id text not null references users(id) on delete cascade,
+    segment_index integer not null,
+    status text not null default 'pending' check(status in ('pending','accepted','declined','expired')),
+    created_at integer not null
+  );
+  create table if not exists room_ballots (
+    id text primary key, room_id text not null references debate_rooms(id) on delete cascade,
+    judge_id text not null references users(id) on delete cascade,
+    role text not null check(role in ('chair','wing')),
+    payload text not null, created_at text not null, updated_at text not null,
+    unique(room_id, judge_id)
+  );
+  create table if not exists room_publications (
+    room_id text primary key references debate_rooms(id) on delete cascade,
+    published_at text not null, published_by text not null references users(id)
+  );
+  create index if not exists room_roles_user_idx on room_roles(user_id);
+  create index if not exists room_pois_room_idx on room_pois(room_id,created_at desc);
+  create index if not exists room_ballots_room_idx on room_ballots(room_id);
 `);
 
 const skills = [
@@ -149,6 +213,18 @@ function limitRate(request, action, maximum, windowMs) {
     return;
   }
   if (current.count >= maximum) throw Object.assign(new Error('Too many attempts. Wait a few minutes and try again.'), { status: 429 });
+  current.count += 1;
+}
+
+function limitUserRate(userId, action, maximum, windowMs) {
+  const key = `user:${userId}:${action}`;
+  const time = Date.now();
+  const current = rateBuckets.get(key);
+  if (!current || current.resetAt <= time) {
+    rateBuckets.set(key, { count: 1, resetAt: time + windowMs });
+    return;
+  }
+  if (current.count >= maximum) throw Object.assign(new Error('Too many attempts. Wait a minute and try again.'), { status: 429 });
   current.count += 1;
 }
 
@@ -216,6 +292,151 @@ function requireStudentAccess(user, studentId) {
   if (user.role === 'mentor' && isAssigned(user.id, studentId)) return;
   if (user.role === 'student' && user.id === studentId) return;
   throw Object.assign(new Error('You do not have access to this learner.'), { status: 403 });
+}
+
+const ROOM_ROLES = ['chair', 'wing', 'debater', 'spectator'];
+const roomStreams = new Map();
+
+function sealSecret(plaintext, context) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', motionVaultKey, iv);
+  cipher.setAAD(Buffer.from(context, 'utf8'));
+  const ciphertext = Buffer.concat([cipher.update(String(plaintext), 'utf8'), cipher.final()]);
+  return ['v1', iv.toString('base64url'), cipher.getAuthTag().toString('base64url'), ciphertext.toString('base64url')].join('.');
+}
+
+function openSecret(serialized, context) {
+  const parts = String(serialized ?? '').split('.');
+  if (parts.length !== 4 || parts[0] !== 'v1') throw new Error('Unsupported sealed payload.');
+  const iv = Buffer.from(parts[1], 'base64url');
+  const tag = Buffer.from(parts[2], 'base64url');
+  if (iv.length !== 12 || tag.length !== 16) throw new Error('Invalid sealed payload.');
+  const decipher = createDecipheriv('aes-256-gcm', motionVaultKey, iv);
+  decipher.setAAD(Buffer.from(context, 'utf8'));
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(Buffer.from(parts[3], 'base64url')), decipher.final()]).toString('utf8');
+}
+
+function motionContext(motion) {
+  return `motion:${motion.room_id}:${motion.id}:${motion.release_at}`;
+}
+
+function roomRow(roomId) {
+  const room = prepared('select id,club_id,name,format,created_by,created_at from debate_rooms where id=?').get(String(roomId ?? ''));
+  if (!room) throw Object.assign(new Error('That debate room was not found.'), { status: 404 });
+  return room;
+}
+
+function roomAccess(user, room) {
+  if (!user) throw Object.assign(new Error('Sign in to continue.'), { status: 401 });
+  const assigned = prepared('select role from room_roles where room_id=? and user_id=?').get(room.id, user.id)?.role ?? null;
+  const organizer = user.role === 'club_admin' && Boolean(user.club_id) && user.club_id === room.club_id;
+  const role = assigned ?? (organizer ? 'organizer' : null);
+  if (!role) throw Object.assign(new Error('You do not have access to this debate room.'), { status: 403 });
+  return {
+    role,
+    canManage: organizer,
+    canControlTimer: assigned === 'chair',
+    canSubmitBallot: assigned === 'chair' || assigned === 'wing',
+    canViewSealed: organizer || assigned === 'chair' || assigned === 'wing',
+    canRequestPoi: assigned === 'debater',
+  };
+}
+
+function roomTimerState(room) {
+  const row = prepared('select state from room_timer_state where room_id=?').get(room.id);
+  return parseRoomTimerState(row?.state ?? null, room.format);
+}
+
+function saveRoomTimerState(roomId, state) {
+  prepared('insert into room_timer_state(room_id,state,updated_at) values(?,?,?) on conflict(room_id) do update set state=excluded.state,updated_at=excluded.updated_at')
+    .run(roomId, JSON.stringify(state), Number(state.updatedAt) || Date.now());
+}
+
+function roomSnapshot(room, access) {
+  const nowMs = Date.now();
+  const snapshot = timerSnapshot(roomTimerState(room), nowMs);
+  const pendingPois = prepared("select count(*) as count from room_pois where room_id=? and status='pending'").get(room.id)?.count ?? 0;
+  const publication = prepared('select published_at from room_publications where room_id=?').get(room.id);
+  return {
+    room: { id: room.id, name: room.name, format: room.format, club_id: room.club_id, created_at: room.created_at },
+    access,
+    timer: snapshot,
+    pendingPois,
+    publishedAt: publication?.published_at ?? null,
+    serverTime: nowMs,
+  };
+}
+
+function motionView(room, access, nowMs = Date.now()) {
+  const motion = prepared('select id,room_id,sealed_payload,release_at,created_by,created_at from room_motions where room_id=? order by created_at desc limit 1').get(room.id);
+  if (!motion) return null;
+  const released = nowMs >= motion.release_at;
+  const view = { id: motion.id, releaseAt: new Date(motion.release_at).toISOString(), released };
+  if (released || access.canViewSealed) {
+    try { view.motion = openSecret(motion.sealed_payload, motionContext(motion)); }
+    catch { view.motion = null; }
+  }
+  return view;
+}
+
+function broadcastRoomEvent(roomId, type, data) {
+  const clients = roomStreams.get(roomId);
+  if (!clients?.size) return;
+  const frame = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
+  for (const response of clients) {
+    try { response.write(frame); } catch { clients.delete(response); }
+  }
+}
+
+function openRoomStream(response, room, access) {
+  response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+  response.write('retry: 3000\n\n');
+  const send = (type, data) => { try { response.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`); } catch { /* stream closed */ } };
+  send('state', roomSnapshot(room, access));
+  const clients = roomStreams.get(room.id) ?? new Set();
+  clients.add(response);
+  roomStreams.set(room.id, clients);
+  const heartbeat = setInterval(() => send('ping', { serverTime: Date.now() }), 15000);
+  response.on('close', () => {
+    clearInterval(heartbeat);
+    clients.delete(response);
+    if (!clients.size) roomStreams.delete(room.id);
+  });
+}
+
+function boundedScore(value, max, label) {
+  const score = Number(value);
+  if (!Number.isFinite(score) || score < 0 || score > max) throw Object.assign(new Error(`${label} must be between 0 and ${max}.`), { status: 400 });
+  return Math.round(score * 10) / 10;
+}
+
+function normalizeBallot(input, room) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw Object.assign(new Error('Enter a valid ballot.'), { status: 400 });
+  const format = DEBATE_FORMATS[normalizeFormatId(room.format)];
+  const winners = format.teams === 4 ? ['og', 'oo', 'cg', 'co'] : ['proposition', 'opposition'];
+  const winner = String(input.winner ?? '');
+  if (!winners.includes(winner)) throw Object.assign(new Error(`Choose a winning side: ${winners.join(', ')}.`), { status: 400 });
+  const rawScores = input.speakerScores === undefined ? [] : input.speakerScores;
+  if (!Array.isArray(rawScores) || rawScores.length > format.segments.length) throw Object.assign(new Error('Too many speaker scores for this format.'), { status: 400 });
+  const seen = new Set();
+  const speakerScores = rawScores.map((entry, position) => {
+    const item = entry && typeof entry === 'object' ? entry : {};
+    const segmentIndex = Number(item.segmentIndex ?? position);
+    if (!Number.isInteger(segmentIndex) || segmentIndex < 0 || segmentIndex >= format.segments.length) throw Object.assign(new Error('Speaker scores must reference a speech in this round.'), { status: 400 });
+    if (seen.has(segmentIndex)) throw Object.assign(new Error('Each speech can be scored once.'), { status: 400 });
+    seen.add(segmentIndex);
+    const matter = boundedScore(item.matter, 40, 'Matter');
+    const manner = boundedScore(item.manner, 40, 'Manner');
+    const method = boundedScore(item.method, 20, 'Method');
+    return { segmentIndex, matter, manner, method, total: matter + manner + method };
+  });
+  return {
+    winner,
+    speakerScores,
+    comments: String(input.comments ?? '').slice(0, 4000),
+    oralAdjudication: String(input.oralAdjudication ?? '').slice(0, 4000),
+  };
 }
 
 function validateText(value, label, min, max) {
@@ -1201,6 +1422,151 @@ async function handleApi(request, response) {
       if (!mentor || !student) throw Object.assign(new Error('Choose a mentor and student from this club.'), { status: 400 });
       prepared('insert or ignore into mentor_assignments(club_id,mentor_id,student_id,created_at) values(?,?,?,?)').run(clubId, mentor.id, student.id, now());
       return json(response, 201, { mentor_id: mentor.id, student_id: student.id });
+    }
+
+    const roomSegments = path === '/api/rooms' || path.startsWith('/api/rooms/') ? path.split('/').filter(Boolean).slice(2) : null;
+    if (roomSegments) {
+      if (!roomSegments.length) {
+        if (method === 'GET') {
+          if (!user) throw Object.assign(new Error('Sign in to continue.'), { status: 401 });
+          const rooms = user.role === 'club_admin' && user.club_id
+            ? prepared(`select r.id,r.name,r.format,r.club_id,r.created_at,(select role from room_roles rr where rr.room_id=r.id and rr.user_id=?) as my_role from debate_rooms r where r.club_id=? order by r.created_at desc`).all(user.id, user.club_id)
+            : prepared(`select r.id,r.name,r.format,r.club_id,r.created_at,rr.role as my_role from debate_rooms r join room_roles rr on rr.room_id=r.id where rr.user_id=? order by r.created_at desc`).all(user.id);
+          return json(response, 200, { rooms });
+        }
+        if (method === 'POST') {
+          const clubId = adminClub(user);
+          const form = await body(request);
+          const name = validateText(form.name, 'Room name', 2, 100);
+          const requested = String(form.format ?? '').trim();
+          const format = normalizeFormatId(requested);
+          if (!requested || (format === 'classroom' && !/classroom|practice/i.test(requested))) {
+            throw Object.assign(new Error(`Choose a supported format: ${Object.keys(DEBATE_FORMATS).join(', ')}.`), { status: 400 });
+          }
+          const id = randomUUID();
+          prepared('insert into debate_rooms(id,club_id,name,format,created_by,created_at) values(?,?,?,?,?,?)').run(id, clubId, name, format, user.id, now());
+          saveRoomTimerState(id, createRoomTimerState(format));
+          return json(response, 201, { id, name, format });
+        }
+      } else {
+        const room = roomRow(roomSegments[0]);
+        const access = roomAccess(user, room);
+        const tail = roomSegments.slice(1);
+        if (!tail.length && method === 'GET') {
+          return json(response, 200, { ...roomSnapshot(room, access), motion: motionView(room, access) });
+        }
+        if (tail.length === 1 && tail[0] === 'state' && method === 'GET') {
+          return json(response, 200, roomSnapshot(room, access));
+        }
+        if (tail.length === 1 && tail[0] === 'events' && method === 'GET') {
+          return openRoomStream(response, room, access);
+        }
+        if (tail.length === 1 && tail[0] === 'timer' && method === 'POST') {
+          if (!access.canControlTimer) throw Object.assign(new Error('Only the chair judge can control the room clock.'), { status: 403 });
+          const form = await body(request);
+          const state = applyRoomAction(roomTimerState(room), form.action, Date.now());
+          saveRoomTimerState(room.id, state);
+          const snapshot = timerSnapshot(state, Date.now());
+          broadcastRoomEvent(room.id, 'state', { roomId: room.id, timer: snapshot, serverTime: snapshot.serverTime });
+          return json(response, 200, { timer: snapshot });
+        }
+        if (tail.length === 1 && tail[0] === 'roles' && method === 'POST') {
+          if (!access.canManage) throw Object.assign(new Error('Only a club organiser can assign room roles.'), { status: 403 });
+          const form = await body(request);
+          const targetId = String(form.user_id ?? '');
+          const role = String(form.role ?? '');
+          if (!ROOM_ROLES.includes(role)) throw Object.assign(new Error(`Choose a role: ${ROOM_ROLES.join(', ')}.`), { status: 400 });
+          if (!prepared('select 1 from users where id=? and club_id=?').get(targetId, room.club_id)) throw Object.assign(new Error('That account is not in this club.'), { status: 400 });
+          prepared('insert into room_roles(room_id,user_id,role,created_at) values(?,?,?,?) on conflict(room_id,user_id) do update set role=excluded.role').run(room.id, targetId, role, now());
+          return json(response, 200, { room_id: room.id, user_id: targetId, role });
+        }
+        if (tail.length === 1 && tail[0] === 'motions' && method === 'POST') {
+          if (!(access.canManage || access.role === 'chair')) throw Object.assign(new Error('Only the organiser or chair can seal a motion.'), { status: 403 });
+          const form = await body(request);
+          const motion = validateText(form.motion, 'Motion', 5, 600);
+          const releaseAt = Math.floor(Number(form.releaseAt));
+          if (!Number.isFinite(releaseAt) || releaseAt < 0) throw Object.assign(new Error('Choose a valid release time.'), { status: 400 });
+          const id = randomUUID();
+          prepared('insert into room_motions(id,room_id,sealed_payload,release_at,created_by,created_at) values(?,?,?,?,?,?)')
+            .run(id, room.id, sealSecret(motion, `motion:${room.id}:${id}:${releaseAt}`), releaseAt, user.id, now());
+          return json(response, 201, { id, releaseAt: new Date(releaseAt).toISOString() });
+        }
+        if (tail.length === 3 && tail[0] === 'motions' && tail[2] === 'release' && method === 'POST') {
+          if (!(access.canManage || access.role === 'chair')) throw Object.assign(new Error('Only the organiser or chair can release a motion.'), { status: 403 });
+          const motion = prepared('select id,room_id,sealed_payload,release_at from room_motions where id=? and room_id=?').get(tail[1], room.id);
+          if (!motion) throw Object.assign(new Error('That sealed motion was not found.'), { status: 404 });
+          const plaintext = openSecret(motion.sealed_payload, motionContext(motion));
+          const releaseAt = Date.now();
+          prepared('update room_motions set sealed_payload=?, release_at=? where id=?').run(sealSecret(plaintext, `motion:${room.id}:${motion.id}:${releaseAt}`), releaseAt, motion.id);
+          return json(response, 200, { id: motion.id, releaseAt: new Date(releaseAt).toISOString(), released: true });
+        }
+        if (tail.length === 1 && tail[0] === 'pois' && method === 'GET') {
+          const rows = prepared(`select p.id,p.user_id,u.display_name,p.segment_index,p.status,p.created_at from room_pois p join users u on u.id=p.user_id where p.room_id=? order by p.created_at desc limit 50`).all(room.id);
+          const visible = access.role === 'chair' || access.canManage ? rows : rows.filter(row => row.user_id === user.id || row.status === 'accepted');
+          return json(response, 200, { pois: visible.map(({ user_id, ...row }) => ({ ...row, mine: user_id === user.id })) });
+        }
+        if (tail.length === 1 && tail[0] === 'pois' && method === 'POST') {
+          if (!access.canRequestPoi) throw Object.assign(new Error('Only assigned debaters can offer points of information.'), { status: 403 });
+          limitUserRate(user.id, 'poi-request', 6, 60 * 1000);
+          const snapshot = timerSnapshot(roomTimerState(room), Date.now());
+          if (!snapshot.poiWindowOpen) throw Object.assign(new Error('Points of information are closed right now.'), { status: 409 });
+          if (prepared("select 1 from room_pois where room_id=? and user_id=? and status='pending'").get(room.id, user.id)) throw Object.assign(new Error('You already have a pending point of information.'), { status: 409 });
+          const pending = prepared("select count(*) as count from room_pois where room_id=? and status='pending'").get(room.id)?.count ?? 0;
+          if (pending >= 2) throw Object.assign(new Error('Two points of information are already pending. Wait for one to be answered.'), { status: 429 });
+          const id = randomUUID();
+          prepared("insert into room_pois(id,room_id,user_id,segment_index,status,created_at) values(?,?,?,?,'pending',?)").run(id, room.id, user.id, snapshot.segmentIndex, Date.now());
+          broadcastRoomEvent(room.id, 'poi', { roomId: room.id, pendingPois: pending + 1 });
+          return json(response, 201, { id, status: 'pending', segmentIndex: snapshot.segmentIndex });
+        }
+        if (tail.length === 2 && tail[0] === 'pois' && method === 'POST') {
+          if (access.role !== 'chair') throw Object.assign(new Error('Only the chair judge can answer points of information.'), { status: 403 });
+          const form = await body(request);
+          const status = String(form.status ?? '');
+          if (!['accepted', 'declined', 'expired'].includes(status)) throw Object.assign(new Error('Choose accepted, declined or expired.'), { status: 400 });
+          const result = prepared("update room_pois set status=? where id=? and room_id=? and status='pending'").run(status, tail[1], room.id);
+          if (!result.changes) throw Object.assign(new Error('That point of information is no longer pending.'), { status: 409 });
+          const pending = prepared("select count(*) as count from room_pois where room_id=? and status='pending'").get(room.id)?.count ?? 0;
+          broadcastRoomEvent(room.id, 'poi', { roomId: room.id, pendingPois: pending });
+          return json(response, 200, { id: tail[1], status });
+        }
+        if (tail.length === 1 && tail[0] === 'ballots' && method === 'POST') {
+          if (!access.canSubmitBallot) throw Object.assign(new Error('Only assigned judges can submit a ballot.'), { status: 403 });
+          if (prepared('select 1 from room_publications where room_id=?').get(room.id)) throw Object.assign(new Error('Ballots are already published for this round.'), { status: 409 });
+          const ballot = normalizeBallot(await body(request), room);
+          const existing = prepared('select id from room_ballots where room_id=? and judge_id=?').get(room.id, user.id);
+          const timestamp = now();
+          if (existing) prepared('update room_ballots set payload=?, role=?, updated_at=? where id=?').run(JSON.stringify(ballot), access.role, timestamp, existing.id);
+          else prepared('insert into room_ballots(id,room_id,judge_id,role,payload,created_at,updated_at) values(?,?,?,?,?,?,?)').run(randomUUID(), room.id, user.id, access.role, JSON.stringify(ballot), timestamp, timestamp);
+          return json(response, 200, { ballot: { ...ballot, role: access.role } });
+        }
+        if (tail.length === 1 && tail[0] === 'ballots' && method === 'GET') {
+          const publication = prepared('select published_at from room_publications where room_id=?').get(room.id);
+          const rows = prepared(`select b.id,b.judge_id,u.display_name as judge_name,b.role,b.payload,b.created_at,b.updated_at from room_ballots b join users u on u.id=b.judge_id where b.room_id=? order by b.role,b.created_at`).all(room.id);
+          let visible;
+          if (access.role === 'chair') visible = rows;
+          else if (access.role === 'wing') visible = rows.filter(row => row.judge_id === user.id);
+          else if (publication) visible = rows;
+          else throw Object.assign(new Error('Ballots are not published yet.'), { status: 403 });
+          return json(response, 200, {
+            publishedAt: publication?.published_at ?? null,
+            ballots: visible.map(row => {
+              let payload = null;
+              try { payload = JSON.parse(row.payload); } catch { payload = null; }
+              return { id: row.id, judge_name: row.judge_name, role: row.role, payload, created_at: row.created_at, updated_at: row.updated_at, mine: row.judge_id === user.id };
+            }),
+          });
+        }
+        if (tail.length === 1 && tail[0] === 'publish' && method === 'POST') {
+          if (access.role !== 'chair') throw Object.assign(new Error('Only the chair judge can publish ballots.'), { status: 403 });
+          if (!prepared('select 1 from room_ballots where room_id=? and judge_id=?').get(room.id, user.id)) throw Object.assign(new Error('Submit your own ballot before publishing.'), { status: 409 });
+          const existing = prepared('select published_at from room_publications where room_id=?').get(room.id);
+          if (existing) return json(response, 200, { publishedAt: existing.published_at });
+          const timestamp = now();
+          prepared('insert into room_publications(room_id,published_at,published_by) values(?,?,?)').run(room.id, timestamp, user.id);
+          broadcastRoomEvent(room.id, 'published', { roomId: room.id, publishedAt: timestamp });
+          return json(response, 200, { publishedAt: timestamp });
+        }
+      }
     }
 
     return json(response, 404, { error: 'That action is not available.' });

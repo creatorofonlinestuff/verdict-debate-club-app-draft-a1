@@ -8,6 +8,9 @@
 - Same-origin API requests, server-side role checks, input length/score validation, one-use expiring invite codes and basic in-memory rate limits are implemented.
 - Mentor data endpoints return records only for students assigned by a club organiser. Students can read and write their own records; club organisers can manage their own club.
 - Local SQLite data is stored under `.local-data/`, ignored by Git, and stays on the machine.
+- Tournament rooms use server-side RBAC (chair judge, wing judge, debater, spectator). Clocks are server-authoritative: clients submit actions only, never timestamps or elapsed time, and POI requests are window-checked plus rate-limited.
+- Unreleased motions are sealed at rest with AES-256-GCM and a key from `MOTION_VAULT_KEY` (or a per-install key file in local mode). The sealed payload and motion text are never sent to debaters or spectators before their release time, and club organisers/judges only see them through role-checked endpoints.
+- Judge ballots are accepted only from assigned chairs/wings, one per judge, validated against the format schema, and frozen once the chair publishes them.
 
 Local SQLite mode is intended for local development and product evaluation. It is not hardened for internet deployment or approved for real school records. The rate limiter is process-memory based; there is no email delivery, password recovery, account verification, backup, audit log, encrypted-at-rest database, or managed key rotation.
 
