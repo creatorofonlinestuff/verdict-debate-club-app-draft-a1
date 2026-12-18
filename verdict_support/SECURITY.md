@@ -4,6 +4,7 @@
 
 - Local email accounts use Argon2id (OWASP parameters: 64 MiB memory, 3 iterations, 4 lanes) with a random 16-byte per-account salt; plaintext passwords are not stored. Legacy scrypt hashes are verified once and transparently re-hashed on successful login.
 - The private notes vault derives its 256-bit key with Argon2id and seals notes with AES-256-GCM (fresh 96-bit IV per call, 128-bit authentication tag, context-bound AAD, versioned envelope).
+- The offline sync queue (`papertrail_sync_db` / `sync_queue`) stores only AES-256-GCM envelopes: the session key is HKDF-derived and non-extractable, each record gets a fresh 96-bit IV, and task id/idempotency key/store are bound as AAD. Records that fail authentication are quarantined, never executed; legacy plaintext rows are migrated or purged explicitly. The in-memory key is cleared on sign-out.
 - The server issues a random, HTTP-only, same-site session cookie and stores only its SHA-256 hash. Sessions expire after 14 days.
 - Same-origin API requests, server-side role checks, input length/score validation, one-use expiring invite codes and basic in-memory rate limits are implemented.
 - Mentor data endpoints return records only for students assigned by a club organiser. Students can read and write their own records; club organisers can manage their own club.
