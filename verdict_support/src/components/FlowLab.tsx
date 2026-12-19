@@ -5,8 +5,11 @@ import {
   type FlowCard, type FlowCardKind, type FlowCardStatus,
 } from '../lib/flow';
 import { DEBATE_FORMATS, getFormatConfig } from '../lib/timers';
+import { ClashGraph } from './ClashGraph';
+import { ResilientStorage } from '../lib/resilientStorage';
 
-const STORAGE_PREFIX = 'verdict-flow-lab:';
+const flowStorage = new ResilientStorage({ namespace: 'verdict-flow', schemaVersion: 1 });
+const LEGACY_STORAGE_PREFIX = 'verdict-flow-lab:';
 const formatOptions = Object.values(DEBATE_FORMATS);
 
 const paceAdvice: Record<string, string> = {
@@ -29,24 +32,31 @@ export function FlowLab({ learnerId }: { learnerId: string }) {
 
   useEffect(() => {
     setLoaded(false);
-    try {
-      const saved = localStorage.getItem(`${STORAGE_PREFIX}${learnerId}`);
-      const parsed = saved ? JSON.parse(saved) as { formatId?: string; cards?: unknown } : {};
-      setFormatId(typeof parsed.formatId === 'string' && DEBATE_FORMATS[parsed.formatId] ? parsed.formatId : 'wsdc');
-      setCards(Array.isArray(parsed.cards)
-        ? parsed.cards.filter((entry): entry is FlowCard => Boolean(entry) && typeof entry === 'object'
-          && typeof (entry as FlowCard).id === 'string' && typeof (entry as FlowCard).claim === 'string'
-          && Number.isFinite((entry as FlowCard).segmentIndex)).slice(0, 200)
-        : []);
-    } catch {
-      setCards([]);
+    // Self-healing storage: corrupted JSON, schema changes or blocked storage
+    // fall back safely instead of failing the page.
+    let parsed = flowStorage.read<{ formatId?: string; cards?: unknown }>(learnerId, {}).data;
+    if (!parsed.formatId && !parsed.cards) {
+      try {
+        const legacy = localStorage.getItem(`${LEGACY_STORAGE_PREFIX}${learnerId}`);
+        if (legacy) {
+          parsed = JSON.parse(legacy) as typeof parsed;
+          flowStorage.write(learnerId, parsed);
+          localStorage.removeItem(`${LEGACY_STORAGE_PREFIX}${learnerId}`);
+        }
+      } catch { /* keep the empty fallback */ }
     }
+    setFormatId(typeof parsed.formatId === 'string' && DEBATE_FORMATS[parsed.formatId] ? parsed.formatId : 'wsdc');
+    setCards(Array.isArray(parsed.cards)
+      ? parsed.cards.filter((entry): entry is FlowCard => Boolean(entry) && typeof entry === 'object'
+        && typeof (entry as FlowCard).id === 'string' && typeof (entry as FlowCard).claim === 'string'
+        && Number.isFinite((entry as FlowCard).segmentIndex)).slice(0, 200)
+      : []);
     setLoaded(true);
   }, [learnerId]);
 
   useEffect(() => {
     if (!loaded) return;
-    try { localStorage.setItem(`${STORAGE_PREFIX}${learnerId}`, JSON.stringify({ formatId, cards })); } catch { /* storage full or blocked */ }
+    flowStorage.write(learnerId, { formatId, cards });
   }, [learnerId, formatId, cards, loaded]);
 
   const format = getFormatConfig(formatId);
@@ -121,8 +131,9 @@ export function FlowLab({ learnerId }: { learnerId: string }) {
       })}
     </div>
 
-    {outline.length > 0 && <details className="surface flow-outline">
-      <summary>Case outline · {outline.length} mapped point{outline.length === 1 ? '' : 's'} (claim → warrant → impact)</summary>
+    {cards.length > 0 && <section className="surface clash-graph-surface"><ClashGraph cards={cards} /></section>}
+
+    {outline.length > 0 && <details className="surface flow-outline">      <summary>Case outline · {outline.length} mapped point{outline.length === 1 ? '' : 's'} (claim → warrant → impact)</summary>
       <ol>{outline.map((card, index) => <li key={card.id} className={card.side}>
         <span>{card.side === 'proposition' ? 'P' : card.side === 'opposition' ? 'O' : 'N'}{index + 1}</span>
         <div><b>{card.claim}</b>{card.warrant && <p><em>Because</em> {card.warrant}</p>}{card.impact && <p><em>Therefore</em> {card.impact}</p>}</div>

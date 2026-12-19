@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  buildClashGraph,
   createFlowCard,
   deliveryMetrics,
   detectFallacies,
@@ -96,4 +97,19 @@ test('delivery metrics measure pace, fillers, hedges and sentence length', () =>
   const quick = deliveryMetrics(Array.from({ length: 200 }, () => 'word').join(' '), 60);
   assert.equal(quick.wordsPerMinute, 200);
   assert.equal(quick.pace, 'very quick');
+});
+
+test('the clash graph links rebuttals to the opposing argument they answer', () => {
+  const cards = [
+    card({ segmentIndex: 0, side: 'proposition', kind: 'argument', claim: 'Free transit cuts congestion', createdAt: '2026-12-19T10:00:00Z' }),
+    card({ segmentIndex: 1, side: 'opposition', kind: 'rebuttal', claim: 'Costs rise, so the plan is bad', status: 'dropped', createdAt: '2026-12-19T10:05:00Z' }),
+    card({ segmentIndex: 2, side: 'proposition', kind: 'rebuttal', claim: 'Even if costs rise, access improves', createdAt: '2026-12-19T10:10:00Z' }),
+  ];
+  const graph = buildClashGraph(cards);
+  assert.equal(graph.nodes.length, 3);
+  assert.equal(graph.nodes.filter(node => node.card.side === 'opposition').length, 1);
+  const dropped = graph.edges.find(edge => edge.to === cards[1].id);
+  assert.equal(dropped?.kind, 'dropped');
+  assert.equal(dropped?.from, cards[0].id);
+  assert.equal(graph.edges.find(edge => edge.to === cards[2].id)?.from, cards[1].id, 'the reply answers the rebuttal');
 });

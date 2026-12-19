@@ -60,6 +60,9 @@ export function createPreviewData(): PreviewData {
     debates: [
       { id: 'preview-debate-1', motion: motions[0].wording, debated_on: dateDaysAgo(12).slice(0, 10), format: 'World Schools' },
       { id: 'preview-debate-2', motion: motions[1].wording, debated_on: dateDaysAgo(5).slice(0, 10), format: 'Classroom practice' },
+      { id: 'preview-debate-3', motion: motions[2].wording, debated_on: dateDaysAgo(21).slice(0, 10), format: 'British Parliamentary' },
+      { id: 'preview-debate-4', motion: motions[3].wording, debated_on: dateDaysAgo(30).slice(0, 10), format: 'Model United Nations' },
+      { id: 'preview-debate-5', motion: motions[4].wording, debated_on: dateDaysAgo(38).slice(0, 10), format: 'Indian Parliamentary' },
     ],
     goals: [
       { id: 'preview-goal-1', title: 'Explain the impact after each main argument', skill_id: 'preview-analysis', status: 'active', reason: 'I want the judge to see why each point matters.' },

@@ -12,11 +12,13 @@ import {
   type PaletteDefinition,
 } from './lib/palette-generator';
 
-type ThemeName = 'garden' | 'rose' | 'dusk';
+type ThemeName = 'garden' | 'rose' | 'dusk' | 'parchment' | 'velvet';
 const baseThemes: { id: ThemeName; label: string; colors: string[] }[] = [
   { id: 'garden', label: 'Quiet garden', colors: ['#3E6557', '#CFCEE3', '#D99AE0', '#146133'] },
   { id: 'rose', label: 'Rose and moss', colors: ['#952334', '#220217', '#FDDDF2', '#8AB63A'] },
   { id: 'dusk', label: 'Dusty dusk', colors: ['#725775', '#592736', '#3A2A22', '#171A31'] },
+  { id: 'parchment', label: 'Archival parchment', colors: ['#FAF8F5', '#6B1D2F', '#B0763A', '#2B2622'] },
+  { id: 'velvet', label: 'Velvet midnight', colors: ['#12100E', '#6B1D2F', '#C89B5C', '#F3EDE4'] },
 ];
 const paletteCatalog = parsePaletteCatalog(palettesJson);
 

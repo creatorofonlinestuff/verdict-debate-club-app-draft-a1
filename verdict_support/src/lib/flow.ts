@@ -157,6 +157,43 @@ export function detectFallacies(text: string): FallacyFlag[] {
   });
 }
 
+export type ClashNode = { id: string; card: FlowCard; column: number; row: number; fallacyCount: number };
+export type ClashEdge = { from: string; to: string; kind: 'clash' | 'dropped' };
+
+/**
+ * Lay out the flow as a clash graph: one column per side, a node per card, and
+ * an edge from each rebuttal to the most recent opposing argument it responds
+ * to (inferred from speech order - the flow has no explicit parent link).
+ * Fallacy counts come from the same heuristic review as the fallacy panel.
+ */
+export function buildClashGraph(cards: FlowCard[]): { nodes: ClashNode[]; edges: ClashEdge[] } {
+  const sides: FlowSide[] = ['proposition', 'opposition', 'neutral'];
+  const columns = new Map<FlowSide, number>(sides.map((side, index) => [side, index]));
+  const rows = new Map<FlowSide, number>();
+  const ordered = [...cards].sort((a, b) => a.segmentIndex - b.segmentIndex || a.createdAt.localeCompare(b.createdAt));
+  const nodes: ClashNode[] = ordered.map(card => {
+    const row = rows.get(card.side) ?? 0;
+    rows.set(card.side, row + 1);
+    return {
+      id: card.id, card,
+      column: columns.get(card.side) ?? 2, row,
+      fallacyCount: detectFallacies(`${card.claim} ${card.warrant} ${card.impact}`).length,
+    };
+  });
+  const edges: ClashEdge[] = [];
+  for (const node of nodes) {
+    if (node.card.kind !== 'rebuttal') continue;
+    const target = [...nodes].reverse().find(other =>
+      other.id !== node.id
+      && other.card.segmentIndex <= node.card.segmentIndex
+      && other.card.side !== node.card.side
+      && other.card.side !== 'neutral'
+      && (other.card.kind === 'argument' || other.card.kind === 'extension' || other.card.kind === 'rebuttal'));
+    if (target) edges.push({ from: target.id, to: node.id, kind: node.card.status === 'dropped' ? 'dropped' : 'clash' });
+  }
+  return { nodes, edges };
+}
+
 export type DeliveryMetrics = {
   words: number;
   durationSeconds: number;
