@@ -1,4 +1,4 @@
-// Vercel Go function: IP/device fingerprint similarity scoring.
+﻿// Vercel Go function: IP/device fingerprint similarity scoring.
 // Self-contained (Vercel compiles each api file alone); canonical tested
 // version: go-engine/fingerprint.go - keep in sync.
 package main

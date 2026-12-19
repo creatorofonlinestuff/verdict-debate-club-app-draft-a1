@@ -1,4 +1,4 @@
-// Vercel Go function: debate round ballot tabulation.
+﻿// Vercel Go function: debate round ballot tabulation.
 // Self-contained (Vercel compiles each api file alone); canonical tested
 // version: go-engine/ballot.go - keep in sync.
 package main
