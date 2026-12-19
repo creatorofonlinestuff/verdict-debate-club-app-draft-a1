@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { localApi } from '../lib/local-api';
 import { aggregateFramework, type AggregationRule, type TelemetryPoint } from '../lib/aggregation';
 import { parseGradeBandText, resolveGradeBoundary } from '../lib/board-framework';
+import { EngineStatus } from './EngineStatus';
 
 export type BoardDto = {
   id: string;
@@ -232,6 +233,7 @@ export function BoardStudio({ preview }: { preview: boolean }) {
     </div>
     {error && <div className="notice-message error" role="alert">{error}</div>}
     {notice && <div className="notice-message success" role="status">{notice}</div>}
+    <EngineStatus />
     {preview && <div className="notice-message info" role="status">Sample workspace: you can explore boards and try the simulator, but creating boards or saving evidence needs a signed-in account.</div>}
 
     <div className="board-studio-grid">

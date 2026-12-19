@@ -337,6 +337,83 @@
   color: var(--muted);
 }
 
+/* Polyglot engine health strip */
+.engine-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--vs-space-2);
+}
+
+.engine-status-label {
+  flex: 0 0 100%;
+  color: var(--muted);
+  font-size: var(--vs-text-2xs);
+  font-weight: var(--vs-weight-black);
+  letter-spacing: 0.08em;
+}
+
+.engine-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45em;
+  padding: 0.35em 0.7em;
+  border: 1px solid var(--line);
+  border-radius: var(--vs-radius-pill);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--vs-text-2xs);
+  font-weight: var(--vs-weight-medium);
+  white-space: nowrap;
+}
+
+.engine-badge i {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.engine-badge.ready i {
+  background: var(--vs-color-success-text);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--vs-color-success-text) 20%, transparent);
+}
+
+.engine-badge.fallback i {
+  background: var(--vs-color-warning-text);
+}
+
+.engine-badge.checking i {
+  animation: engine-blink 1s var(--vs-ease-standard) infinite alternate;
+}
+
+.engine-badge small {
+  color: var(--muted);
+  font-size: var(--vs-text-2xs);
+  font-weight: var(--vs-weight-regular);
+}
+
+@keyframes engine-blink {
+  50% { opacity: 0.3; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .engine-badge.checking i { animation: none; }
+}
+
+/* Compact section captions inside the workspace nav */
+.workspace-nav .nav-caption-inline {
+  padding: var(--vs-space-2) 0 0 0.7rem;
+  margin: 0;
+  font-size: var(--vs-text-2xs);
+  letter-spacing: 0.1em;
+  color: color-mix(in srgb, var(--muted) 80%, transparent);
+}
+
+.workspace-nav .nav-caption-inline:first-child {
+  display: none;
+}
+
 @media (min-width: 64rem) {
   .board-studio-grid {
     grid-template-columns: minmax(17rem, 0.85fr) minmax(0, 1.65fr);

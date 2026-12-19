@@ -45,6 +45,13 @@ const ROUTES: { name: string; method: string; pattern: RegExp; params: string[] 
   { name: 'guest-status', method: 'GET', pattern: /^\/api\/guest\/status$/, params: [] },
   { name: 'guest-start', method: 'POST', pattern: /^\/api\/guest\/start$/, params: [] },
   { name: 'appeal', method: 'POST', pattern: /^\/api\/appeal$/, params: [] },
+  { name: 'engines-fingerprint', method: 'POST', pattern: /^\/api\/engines\/fingerprint$/, params: [] },
+  { name: 'engines-ballot', method: 'POST', pattern: /^\/api\/engines\/ballot$/, params: [] },
+  { name: 'coach-status', method: 'GET', pattern: /^\/api\/coach\/status$/, params: [] },
+  { name: 'coach', method: 'POST', pattern: /^\/api\/coach$/, params: [] },
+  { name: 'motion-generate', method: 'POST', pattern: /^\/api\/motion\/generate$/, params: [] },
+  { name: 'debate-grade', method: 'POST', pattern: /^\/api\/debate\/grade$/, params: [] },
+  { name: 'test-draft', method: 'POST', pattern: /^\/api\/tests\/draft$/, params: [] },
 ];
 
 export function normalizePath(url: string): string {

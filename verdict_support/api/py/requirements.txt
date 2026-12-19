@@ -1,0 +1,2 @@
+# The debate analyzer uses only the Python standard library.
+# Add pinned dependencies here if that changes (they install on Vercel).

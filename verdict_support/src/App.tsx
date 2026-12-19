@@ -896,13 +896,17 @@ function StudentWorkspace(props: {
       <div className="workspace-club"><span className="club-avatar">VS</span><span><b>My learning space</b><small>Student workspace</small></span><span className="chevron">⌄</span></div>
       <p className="nav-caption">YOUR WORKSPACE</p><nav className="workspace-nav" aria-label="Student workspace">
         <button className={activeTab === 'overview' ? 'current' : ''} onClick={() => setActiveTab('overview')}><span>◫</span> Overview</button>
+        <p className="nav-caption nav-caption-inline">PRACTISE &amp; CREATE</p>
         <button className={activeTab === 'development' ? 'current' : ''} onClick={() => setActiveTab('development')}><span>⌁</span> Skill development</button>
         <button className={activeTab === 'motions' ? 'current' : ''} onClick={() => setActiveTab('motions')}><span>◇</span> Motion library</button>
         <button className={activeTab === 'paper' ? 'current' : ''} onClick={() => setActiveTab('paper')}><span>▣</span> Custom paper</button>
+        <p className="nav-caption nav-caption-inline">AI &amp; STUDIO</p>
         <button className={activeTab === 'coach' ? 'current' : ''} onClick={() => setActiveTab('coach')}><span>✳</span> AI debate coach</button><button className={activeTab === 'boards' ? 'current' : ''} onClick={() => setActiveTab('boards')}><span>▦</span> Board studio</button><button className={activeTab === 'flow' ? 'current' : ''} onClick={() => setActiveTab('flow')}><span>▥</span> Flow &amp; delivery</button><button className={activeTab === 'tests' ? 'current' : ''} onClick={() => setActiveTab('tests')}><span>✓</span> Test lab</button>{adminLevel && <button className={activeTab === 'admin' ? 'current' : ''} onClick={() => setActiveTab('admin')}><span>⚿</span> Admin &amp; roles</button>}
+        <p className="nav-caption nav-caption-inline">TRACK</p>
         <button className={activeTab === 'goals' ? 'current' : ''} onClick={() => setActiveTab('goals')}><span>◎</span> Goals</button>
         <button className={activeTab === 'portfolio' ? 'current' : ''} onClick={() => setActiveTab('portfolio')}><span>📁</span> Portfolio</button>
         <button className={activeTab === 'vault' ? 'current' : ''} onClick={() => setActiveTab('vault')}><span>📓</span> Study Vault</button>
+        <p className="nav-caption nav-caption-inline">QUICK NOTES</p>
         <button onClick={() => onAddDebate()}><span>＋</span> Record a debate</button>
         <button onClick={onAddReflection}><span>✎</span> Write a reflection</button>
         <button onClick={onAddGoal}><span>◎</span> Set a goal</button>

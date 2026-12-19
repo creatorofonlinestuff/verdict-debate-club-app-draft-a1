@@ -1,0 +1,38 @@
+# Verdict Support - project agent notes
+
+Adaptive debate-learning platform for students, mentors, club organisers and
+admins. React 19 + Vite frontend, a local Node/SQLite server, Supabase/Postgres
+for the cloud path, and Python/Go helper runtimes.
+
+## Layout
+
+- `src/` - frontend: `lib/` pure engines (aggregation, assessment, flow, greeting, guest, motion generator, board framework), `components/` views, `styles/` layered CSS.
+- `server.mjs` - local dev server (SQLite + Vite middleware). Refuses to start when `VERCEL` is set.
+- `api/index.ts` - Vercel serverless entry; routing and handlers in `api/_lib/routes.ts` (`core.ts` router, `supabase.ts` auth/DB, `ai.ts` providers, `engines.ts` Go client + TS fallback).
+- `api/py/debate_analyzer.py` - native Vercel Python function (stdlib only; see `api/py/requirements.txt`).
+- `api/go/ballot-engine.go`, `api/go/fingerprint-score.go` - Vercel Go functions (self-contained).
+- `go-engine/` - canonical Go package with tests (keep `api/go/*.go` in sync).
+- `python/` - local Python helpers: AI gateway with encrypted audit, model fit, nuance analyzer, corpus ingestion.
+- `shared/` - pure JS rules shared by server, api and tests: `rbac.js`, `guest-guard.js`, `debate-formats.js`, `round-integrity.js`, `motion-vault.mjs`.
+- `supabase/migrations/` - Postgres schema + RLS (apply in timestamp order).
+- `tests/` - Node test suite. `python_tests/` - Python analyzer tests.
+
+## Commands
+
+```powershell
+npm run dev              # local server on http://localhost:5173
+npm run build            # tsc -b && vite build
+npm test                 # tsx --test tests/*.test.ts
+npm run typecheck:api    # strict type check of the serverless layer
+go test ./...            # inside go-engine/ (requires Go)
+python -m unittest discover -s python_tests -v   # Python analyzer tests
+pytest                   # same tests when pytest is installed
+vercel deploy --prod --yes                      # deploy to verdict-debate-lab
+```
+
+## Rules
+
+- Never hardcode secrets; every variable name lives in `.env.example`.
+- Keep the mirrors in sync: `api/_lib/*` with `src/lib/*`, `go-engine/*.go` with `api/go/*.go`, and the serverless prompts with `server.mjs`.
+- AI output is developmental feedback only; a teacher or admin makes the final decision.
+- Guest/admin data is hashed or one-way salted; never store raw IPs or fingerprints.

@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+﻿import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { handleRequest } from '../api/_lib/routes.ts';
 import type { ApiRequest } from '../api/_lib/core.ts';
@@ -32,10 +32,11 @@ test('health works without any configuration and is edge-cacheable', async () =>
   assert.match(state.headers['cache-control'], /s-maxage/);
 });
 
-test('unmigrated routes answer 501 JSON instead of 404 or a crash', async () => {
+test('unmigrated routes answer a structured 503 instead of 404 or a crash', async () => {
   const state = await call({ url: '/api/student/workspace' });
-  assert.equal(state.status, 501);
-  assert.match((state.body as { error: string }).error, /not available on the serverless deployment/);
+  assert.equal(state.status, 503);
+  assert.match((state.body as { error: string }).error, /not available in this deployment/);
+  assert.equal((state.body as { code: string }).code, 'route_not_migrated');
 });
 
 test('database routes fail fast when Supabase is not configured', async () => {
