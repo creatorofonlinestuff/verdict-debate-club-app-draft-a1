@@ -354,7 +354,14 @@ export default function App() {
       setPreviewRole(null);
       sessionStorage.removeItem('verdict-preview-role');
     } catch (error) {
-      setMessage({ type: 'error', text: errorText(error) });
+      const text = errorText(error);
+      // A deployment without a database is a mode, not a failure: the demo
+      // workspace still works entirely in this browser.
+      if (/not configured/i.test(text)) {
+        setMessage({ type: 'info', text: 'Local Mode: this deployment has no database configured yet, so guest IDs and accounts are unavailable. Explore the demo workspace instead, or run the local server for full accounts.' });
+      } else {
+        setMessage({ type: 'error', text });
+      }
     } finally {
       setBusy(false);
     }
