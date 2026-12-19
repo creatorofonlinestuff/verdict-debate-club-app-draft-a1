@@ -29,6 +29,10 @@ const openaiModel = serverEnv('OPENAI_MODEL').trim() || 'gpt-4o-mini';
 const mistralModel = serverEnv('MISTRAL_MODEL').trim() || 'mistral-small-latest';
 const openrouterModel = serverEnv('OPENROUTER_MODEL').trim() || 'openai/gpt-4o-mini';
 const anthropicModel = serverEnv('ANTHROPIC_MODEL').trim() || 'claude-3-5-haiku-latest';
+// Upstream AI calls abort quickly so a hanging provider can never burn the
+// whole request budget (on Vercel: the Hobby Active CPU pool). Raise it for
+// slower reasoning models if needed.
+const aiTimeoutMs = Math.max(3000, Math.min(120_000, Number(serverEnv('AI_TIMEOUT_MS')) || 12_000));
 const supabaseUrl = serverEnv('VITE_SUPABASE_URL').trim().replace(/\/$/, '');
 const supabaseAnonKey = serverEnv('VITE_SUPABASE_ANON_KEY').trim();
 const dataDirectory = resolve(process.env.VERDICT_DATA_DIR || join(process.cwd(), '.local-data'));
@@ -1674,7 +1678,7 @@ async function askGemini({ systemInstruction, conversation, maxTokens = 900, una
           thinkingConfig: { thinkingBudget: Math.min(500, Math.floor(maxTokens / 3)) },
         },
       }),
-      signal: AbortSignal.timeout(90000),
+      signal: AbortSignal.timeout(aiTimeoutMs),
     });
   } catch {
     throw Object.assign(new Error(unavailableMessage), { status: 502 });
@@ -1706,7 +1710,7 @@ async function askOpenAiCompatible({ url, apiKey, model, systemInstruction, conv
       ],
       max_tokens: maxTokens,
     }),
-    signal: AbortSignal.timeout(90000),
+    signal: AbortSignal.timeout(aiTimeoutMs),
   });
   if (!response.ok) throw Object.assign(new Error(`Provider returned HTTP ${response.status}`), { status: response.status });
   const result = await response.json();
@@ -1723,7 +1727,7 @@ async function askAnthropic({ systemInstruction, conversation, maxTokens }) {
       system: systemInstruction,
       messages: [{ role: 'user', content: conversation }],
     }),
-    signal: AbortSignal.timeout(90000),
+    signal: AbortSignal.timeout(aiTimeoutMs),
   });
   if (!response.ok) throw Object.assign(new Error(`Provider returned HTTP ${response.status}`), { status: response.status });
   const result = await response.json();
@@ -1842,8 +1846,8 @@ async function handleApi(request, response) {
         firebase: Boolean(serverEnv('VITE_FIREBASE_API_KEY').trim()),
         ai: configuredProviders().map(provider => provider.name),
       },
-    });
-    if (method === 'GET' && path === '/api/coach/status') return json(response, 200, { available: configuredProviders().length > 0, offline: configuredProviders().length === 0, providers: configuredProviders().map(provider => provider.name) });
+    }, { 'cache-control': 'public, max-age=0, s-maxage=30, stale-while-revalidate=120' });
+    if (method === 'GET' && path === '/api/coach/status') return json(response, 200, { available: configuredProviders().length > 0, offline: configuredProviders().length === 0, providers: configuredProviders().map(provider => provider.name) }, { 'cache-control': 'public, max-age=0, s-maxage=60, stale-while-revalidate=300' });
     if (method === 'POST' && path === '/api/coach/offline') {
       limitRate(request, 'coach-offline', 30, 60 * 60 * 1000);
       const form = await body(request);
@@ -2051,7 +2055,7 @@ async function handleApi(request, response) {
       const rows = boardUser
         ? prepared('select b.*, (select count(*) from competency_nodes n where n.board_id=b.id) as node_count from boards b where b.created_by is null or b.created_by=? order by (b.created_by is null) desc, b.created_at').all(boardUser.id)
         : prepared('select b.*, (select count(*) from competency_nodes n where n.board_id=b.id) as node_count from boards b where b.created_by is null order by b.created_at').all();
-      return json(response, 200, { boards: rows.map(boardFromRow) });
+      return json(response, 200, { boards: rows.map(boardFromRow) }, boardUser ? {} : { 'cache-control': 'public, max-age=0, s-maxage=120, stale-while-revalidate=600' });
     }
     if (path === '/api/boards' && method === 'POST') {
       limitRate(request, 'boards', 60, 60 * 60 * 1000);
@@ -2168,10 +2172,11 @@ async function handleApi(request, response) {
     if (path === '/api/tests/draft' && method === 'POST') {
       limitRate(request, 'test-draft', 20, 60 * 60 * 1000);
       if (!configuredProviders().length) throw Object.assign(new Error('AI test drafting is not configured yet. Add an API key to the server .env file.'), { status: 503 });
-      const teacher = await authenticateAiUser(request);
-      requireRole(teacher, ['mentor', 'club_admin']);
       const form = await body(request);
       const topic = validateText(form.topic, 'Topic', 3, 300);
+      // Authenticate only after the cheap shape checks pass.
+      const teacher = await authenticateAiUser(request);
+      requireRole(teacher, ['mentor', 'club_admin']);
       const count = Math.min(10, Math.max(1, Math.round(Number(form.count)) || 5));
       const skills = cleanMotionList(form.skills, 6, 80);
       const difficulty = ['gentle', 'balanced', 'stretch'].includes(form.difficulty) ? form.difficulty : 'balanced';
@@ -2351,11 +2356,12 @@ async function handleApi(request, response) {
     if (method === 'POST' && path === '/api/debate/grade') {
       limitRate(request, 'debate-grade', 20, 60 * 60 * 1000);
       if (!configuredProviders().length) throw Object.assign(new Error('AI debate grading is not configured yet. Add an API key to the server .env file.'), { status: 503 });
-      const debateUser = await authenticateAiUser(request);
-      requireRole(debateUser, ['student']);
       const form = await body(request);
       const motion = validateText(form.motion, 'Motion', 5, 300);
       const responseText = validateText(form.response, 'Response', 20, 12000);
+      // Authenticate only after the cheap shape checks pass.
+      const debateUser = await authenticateAiUser(request);
+      requireRole(debateUser, ['student']);
       const stance = ['proposition', 'opposition'].includes(form.stance) ? form.stance : 'proposition';
       const boardId = typeof form.boardId === 'string' ? form.boardId.trim().slice(0, 80) : '';
       let boardPrompt = '';
@@ -2399,12 +2405,13 @@ async function handleApi(request, response) {
     if (method === 'POST' && path === '/api/paper/generate') {
       limitRate(request, 'paper-generate', 20, 60 * 60 * 1000);
       if (!configuredProviders().length) throw Object.assign(new Error('AI paper generation is not configured yet. Add an API key to the server .env file and restart the app.'), { status: 503 });
-      const paperUser = await authenticateAiUser(request);
-      requireRole(paperUser, ['student']);
       const form = await body(request);
       const topic = form.topic ? validateText(form.topic, 'Topic', 3, 300) : '';
       const title = form.title ? validateText(form.title, 'Paper title', 3, 200) : (topic ? `Practice paper: ${topic}` : 'Custom practice paper');
       if (!topic && !form.title) throw Object.assign(new Error('Give the paper a title or a topic.'), { status: 400 });
+      // Authenticate only after the cheap shape checks pass.
+      const paperUser = await authenticateAiUser(request);
+      requireRole(paperUser, ['student']);
       const formats = ['World Schools', 'British Parliamentary', 'Public Forum', 'Classroom practice', 'Custom exam'];
       const format = formats.includes(form.format) ? form.format : 'Classroom practice';
       const difficulty = ['gentle', 'balanced', 'stretch'].includes(form.difficulty) ? form.difficulty : 'balanced';
@@ -2467,8 +2474,6 @@ async function handleApi(request, response) {
     if (method === 'POST' && path === '/api/paper/grade') {
       limitRate(request, 'paper-grade', 30, 60 * 60 * 1000);
       if (!configuredProviders().length) throw Object.assign(new Error('AI grading is not configured yet. Add an API key to the server .env file and restart the app.'), { status: 503 });
-      const paperUser = await authenticateAiUser(request);
-      requireRole(paperUser, ['student']);
       const form = await body(request);
       const paperInput = form.paper && typeof form.paper === 'object' ? form.paper : {};
       const title = String(paperInput.title ?? 'Custom practice paper').trim().slice(0, 200) || 'Custom practice paper';
@@ -2497,6 +2502,9 @@ async function handleApi(request, response) {
         { id: 'criterion-evidence', title: 'Evidence and reasoning', description: 'Claims supported with reasons and stimuli.', maxScore: 5 },
       ];
       const answer = validateText(form.answer, 'Answer', 10, 12000);
+      // Authenticate only after the cheap shape checks pass.
+      const paperUser = await authenticateAiUser(request);
+      requireRole(paperUser, ['student']);
       const boardId = typeof form.boardId === 'string' ? form.boardId.trim().slice(0, 80) : '';
       let boardPrompt = '';
       if (boardId) {
