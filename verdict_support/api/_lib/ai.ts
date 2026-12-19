@@ -1,4 +1,4 @@
-import { envValue, type Env } from './core';
+import { envValue, type Env } from './core.js';
 
 // Provider adapters for the serverless AI routes. Keys stay server-side; every
 // call aborts after 12s so a hanging provider cannot burn Vercel Active CPU.

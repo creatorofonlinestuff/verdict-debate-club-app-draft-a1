@@ -1,4 +1,4 @@
-import { envValue, type Env } from './core';
+import { envValue, type Env } from './core.js';
 
 // TypeScript mirror of the Go engines (go-engine/) with a runtime fallback:
 // on Vercel the API calls the Go function when it is reachable, otherwise it
