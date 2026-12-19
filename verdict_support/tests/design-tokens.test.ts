@@ -73,7 +73,7 @@ test('every theme defines the core semantic palette', () => {
     'canvas', 'surface', 'surface-raised', 'surface-soft', 'field', 'ink', 'muted', 'line',
     'brand', 'brand-strong', 'accent', 'accent-soft', 'deep', 'success-bg', 'error-bg',
   ];
-  assert.deepEqual([...themes.keys()].sort(), ['dusk', 'garden', 'parchment', 'rose', 'velvet']);
+  assert.deepEqual([...themes.keys()].sort(), ['dusk', 'espresso', 'garden', 'linen', 'parchment', 'rose', 'velvet']);
   for (const [name, theme] of themes) {
     for (const key of required) {
       assert.ok(theme.get(`--${key}`), `Theme ${name} is missing --${key}`);

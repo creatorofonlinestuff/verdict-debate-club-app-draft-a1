@@ -2,8 +2,8 @@
    Namespaced with --vs- so they never collide with the legacy theme vars. */
 :root {
   /* Typography */
-  --vs-font-sans: "Inter", "DM Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --vs-font-display: "Fraunces", Manrope, "DM Sans", system-ui, sans-serif;
+  --vs-font-sans: "Plus Jakarta Sans", "Inter", "DM Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --vs-font-display: "Lora", "Fraunces", Manrope, "DM Sans", Georgia, serif;
   --vs-font-mono: "JetBrains Mono", ui-monospace, "Cascadia Code", "SFMono-Regular", Consolas, monospace;
 
   --vs-text-2xs: clamp(0.5rem, 0.48rem + 0.1vw, 0.5625rem);

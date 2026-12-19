@@ -60,3 +60,27 @@ test('appeals require a session', async () => {
   const state = await call({ method: 'POST', url: '/api/appeal', body: { justification: 'A shared school computer, each of us has a guest id.' } }, cloudEnv);
   assert.equal(state.status, 401);
 });
+
+test('keyless AI routes answer with structured offline content, never 503', async () => {
+  const motions = await call({ method: 'POST', url: '/api/motion/generate', body: { seed: 'school life', preferences: { categories: ['Education'], challenge: 'stretch' } } }, {});
+  assert.equal(motions.status, 200);
+  const motionBody = motions.body as { motions: { wording: string; difficultyFactors: Record<string, number>; rationale: string }[]; offline: boolean };
+  assert.equal(motionBody.offline, true);
+  assert.equal(motionBody.motions.length, 2);
+  assert.ok(motionBody.motions[0].wording.length > 15);
+  assert.equal(Object.keys(motionBody.motions[0].difficultyFactors).length, 6);
+  assert.match(motionBody.motions[0].rationale, /Local generator/);
+
+  const grade = await call({ method: 'POST', url: '/api/debate/grade', body: { motion: 'This House would fund clinics', response: 'Because rural patients travel further, access falls; even if costs rise, the benefit outweighs the fee.' } }, {});
+  assert.equal(grade.status, 200);
+  const gradeBody = grade.body as { grade: { criteria: { score: number; max: number; rationale: string }[]; total: number; improvements: string[] }; offline: boolean };
+  assert.equal(gradeBody.offline, true);
+  assert.equal(gradeBody.grade.criteria.length, 4);
+  assert.ok(gradeBody.grade.criteria.every(item => item.score <= item.max && item.rationale.length > 0));
+  assert.ok(gradeBody.grade.improvements.length >= 1);
+
+  const coach = await call({ method: 'POST', url: '/api/coach', body: { mode: 'rebuttal', motion: 'This House would ban cars', message: 'Help me respond' } }, {});
+  assert.equal(coach.status, 200);
+  assert.match((coach.body as { reply: string }).reply, /Offline practice mode/);
+  assert.match((coach.body as { reply: string }).reply, /ban cars/);
+});

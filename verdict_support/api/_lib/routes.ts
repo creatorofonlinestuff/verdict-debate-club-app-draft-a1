@@ -413,12 +413,103 @@ function normalizeQuestionDrafts(raw: unknown): Record<string, unknown>[] {
   }).filter((entry): entry is Record<string, unknown> => Boolean(entry));
 }
 
-async function coachStatus(response: ApiResponse, env: Env): Promise<void> {
-  const providers = configuredAiProviders(env).map(provider => provider.name);
+// ---- Keyless fallbacks -------------------------------------------------------
+// Without any AI provider key the API still returns rich, structured practice
+// content from deterministic heuristics, so a user-facing AI action never
+// ends in a 503. Labelled `offline: true` and never presented as model output.
+
+function seedNumber(value: string): number {
+  let hash = 2166136261;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return Math.abs(hash >>> 0);
+}
+
+const OFFLINE_MOTION_BANK = [
+  { category: 'Education', wording: 'This House would replace graded homework with optional practice sets.', context: 'Weigh independent practice against unequal support at home and teacher workload.', stakeholders: ['students', 'families', 'teachers'], skills: ['argument', 'analysis'] },
+  { category: 'Technology', wording: 'This House would require AI assistants used in schools to show their sources when asked.', context: 'Balance transparency and trust with privacy, accuracy limits and the burden on schools.', stakeholders: ['students', 'teachers', 'technology providers'], skills: ['evidence', 'questioning'] },
+  { category: 'Climate and energy', wording: 'This House would make public transport free for students during school hours.', context: 'Weigh access and emissions against public spending and service quality.', stakeholders: ['students', 'families', 'transport workers'], skills: ['evidence', 'analysis'] },
+  { category: 'Public policy', wording: 'This House would give residents a direct say over a share of the local budget.', context: 'Consider participation and trust alongside expertise and turnout gaps.', stakeholders: ['residents', 'local government', 'community groups'], skills: ['argument', 'strategy'] },
+  { category: 'Media and culture', wording: 'This House would require clear labels on AI-generated images and audio shared online.', context: 'Balance informed audiences with detection limits and free expression.', stakeholders: ['audiences', 'creators', 'platforms'], skills: ['evidence', 'analysis'] },
+  { category: 'Ethics and rights', wording: 'This House would give workers a legal right to ignore work messages after hours.', context: 'Consider wellbeing and boundaries alongside flexibility and service roles.', stakeholders: ['workers', 'employers', 'customers'], skills: ['stakeholders', 'rebuttal'] },
+];
+
+function offlineMotions(form: Record<string, unknown>): Record<string, unknown>[] {
+  const preferences = form.preferences && typeof form.preferences === 'object' ? form.preferences as Record<string, unknown> : {};
+  const categories = Array.isArray(preferences.categories) ? preferences.categories.map(value => cleanText(value, 60)) : [];
+  const skills = Array.isArray(preferences.skills) ? preferences.skills.map(value => cleanText(value, 80)).filter(Boolean) : [];
+  const challenge = ['gentle', 'balanced', 'stretch'].includes(String(preferences.challenge)) ? String(preferences.challenge) : 'balanced';
+  const matching = OFFLINE_MOTION_BANK.filter(item => categories.includes(item.category));
+  const pool = matching.length ? matching : OFFLINE_MOTION_BANK;
+  const offset = seedNumber(`${cleanText(form.seed, 280)}:${challenge}:${pool.length}`) % pool.length;
+  const base = challenge === 'gentle' ? 2 : challenge === 'stretch' ? 4 : 3;
+  return [0, 1].map(index => {
+    const item = pool[(offset + index * 2) % pool.length];
+    return {
+      id: `offline-${index + 1}`,
+      wording: item.wording,
+      category: item.category,
+      format: cleanText(preferences.format, 60) || 'World Schools',
+      researchDemand: base >= 4 ? 'high' : base <= 2 ? 'low' : 'moderate',
+      difficultyFactors: { conceptual: base, research: base, argument: base, stakeholders: Math.max(1, base - 1), rebuttal: base, context: base },
+      backgroundContext: item.context,
+      stakeholders: item.stakeholders,
+      skillNames: skills.length ? skills.slice(0, 2) : item.skills,
+      rationale: `A ${challenge} practice prompt in ${item.category.toLowerCase()}${skills.length ? ` that exercises ${skills.slice(0, 2).join(' and ')}` : ''}. Local generator - no AI key configured.`,
+    };
+  });
+}
+
+function offlineGrade(form: Record<string, unknown>): Record<string, unknown> {
+  const response = cleanText(form.response, 12000).toLowerCase();
+  const hasWeighing = /(outweigh|even if|more likely|reversib|short-term|long-term|magnitude|on balance)/.test(response);
+  const hasMechanism = /(because|therefore|leads to|results in|which means|so that)/.test(response);
+  const hasStakeholders = /(students|teachers|patients|workers|families|rural|disabled|consumers|residents|taxpayers|children|elderly)/.test(response);
+  const hasClash = /(however|although|they argue|the opposition|concede|even if)/.test(response);
+  const base = 2 + (hasWeighing ? 2 : 0) + (hasMechanism ? 1.5 : 0) + (hasStakeholders ? 1 : 0) + (hasClash ? 1 : 0);
+  const level = (value: number, max: number) => Math.min(max, Math.max(1, Math.round(value)));
+  const criteria = [
+    { id: 'cwi', label: 'Claim-warrant-impact', score: level(base, 8), max: 8, rationale: hasMechanism ? 'The chain from claim to impact is visible; keep every link explicit.' : 'Add the missing link: why does the claim lead to the impact?' },
+    { id: 'clash', label: 'Engages the strongest counter-case', score: level(hasClash ? base - 1 : 2, 8), max: 8, rationale: hasClash ? 'You name an opposing claim before answering it.' : 'Steelman the best opposing argument first, then answer it directly.' },
+    { id: 'weigh', label: 'Comparative weighing', score: level(hasWeighing ? base + 1 : 2, 8), max: 8, rationale: hasWeighing ? 'You compare impacts; say which dimension decides: scale, likelihood or reversibility.' : 'Compare impacts: scale, likelihood, reversibility and who bears the cost.' },
+    { id: 'stakeholders', label: 'Stakeholder nuance', score: level(hasStakeholders ? base : 2, 6), max: 6, rationale: hasStakeholders ? 'You name affected groups; note who is usually overlooked.' : 'Name who experiences this impact differently from the average case.' },
+  ];
+  return {
+    criteria,
+    total: criteria.reduce((sum, item) => sum + item.score, 0),
+    maxTotal: 30,
+    strengths: [hasClash ? 'Engages the other side' : 'States a clear position', hasMechanism ? 'Traces a mechanism' : 'Has a claim to build on'],
+    improvements: [
+      hasWeighing ? 'Name the dimension that decides your weighing.' : 'Weigh impacts against each other.',
+      hasMechanism ? 'Say where the mechanism could break.' : 'Trace the mechanism link by link.',
+    ],
+    fallacyFlags: [],
+  };
+}
+
+function offlineCoach(form: Record<string, unknown>): string {
+  const motion = cleanText(form.motion, 300) || 'your motion';
+  const skill = cleanText(form.skill, 100);
+  const mode = cleanText(form.mode, 40) || 'case-building';
+  const prompts: Record<string, string> = {
+    'motion-briefing': `For “${motion}”, start with definitions and burdens: what must each side prove, and which word is most contested? Which definition would a fair judge accept, and why?`,
+    'case-building': `Build one argument for “${motion}” as a chain: claim, reason, mechanism, impact. What is the intermediate effect between your policy and your impact${skill ? `, with ${skill} in mind` : ''}? Which link is weakest?`,
+    rebuttal: `State the strongest opposing case to “${motion}” fairly in one sentence, name its hidden assumption, then choose one move: direct refutation, a turn, or concede-and-weigh. Which fits best, and why?`,
+    'cross-examination': `For “${motion}”, start with a commitment question: what has the other side already conceded? Then narrow with one definition or example, and force a choice between two costs. What is your first question?`,
+    'speech-feedback': `Share your draft for “${motion}”. I will name one strength in your own words, one clarity fix, and one missing perspective - usually the other bench's best point or an overlooked stakeholder. Paste it when ready.`,
+    'research-plan': `For “${motion}”, list the claims to verify, which side each tests, a trustworthy source type, and one search for the strongest counter-evidence. Which claim will you test first?`,
+  };
+  return `Offline practice mode: no AI key is configured here, so this is a structured prompt rather than a model reply.\n\n${prompts[mode] ?? prompts['case-building']}\n\nYour turn: answer that question in your own words and I will help you sharpen it.`;
+}
+
+async function coachStatus(response: ApiResponse, env: Env): Promise<void> {  const providers = configuredAiProviders(env).map(provider => provider.name);
   json(response, 200, { available: providers.length > 0, offline: providers.length === 0, providers }, { 'cache-control': 'public, max-age=0, s-maxage=60, stale-while-revalidate=300' });
 }
 
 async function motionGenerate(response: ApiResponse, request: ApiRequest, env: Env): Promise<void> {
+  if (!configuredAiProviders(env).length) { json(response, 200, { motions: offlineMotions(bodyOf(request)), offline: true }); return; }
   const config = requireCloud(response, env);
   if (!config) return;
   const session = await requireActiveUser(response, request, config);
@@ -455,12 +546,13 @@ async function motionGenerate(response: ApiResponse, request: ApiRequest, env: E
 }
 
 async function debateGrade(response: ApiResponse, request: ApiRequest, env: Env): Promise<void> {
+  const form = bodyOf(request);
+  if (!configuredAiProviders(env).length) { json(response, 200, { grade: offlineGrade(form), offline: true }); return; }
   const config = requireCloud(response, env);
   if (!config) return;
   const session = await requireActiveUser(response, request, config);
   if (!session) return;
   if (!limitRequest(`debate-grade:${session.user.id}`, 20, 60 * 60 * 1000)) { errorJson(response, 429, 'Too many grading requests. Try again later.'); return; }
-  const form = bodyOf(request);
   const motion = cleanText(form.motion, 300);
   const responseText = cleanText(form.response, 12000);
   if (motion.length < 5) { errorJson(response, 400, 'Give the motion (at least 5 characters).'); return; }
@@ -514,12 +606,13 @@ async function testDraft(response: ApiResponse, request: ApiRequest, env: Env): 
 }
 
 async function coach(response: ApiResponse, request: ApiRequest, env: Env): Promise<void> {
+  const form = bodyOf(request);
+  if (!configuredAiProviders(env).length) { json(response, 200, { reply: offlineCoach(form), offline: true }); return; }
   const config = requireCloud(response, env);
   if (!config) return;
   const session = await requireActiveUser(response, request, config);
   if (!session) return;
   if (!limitRequest(`coach:${session.user.id}`, 30, 60 * 60 * 1000)) { errorJson(response, 429, 'Too many coaching requests. Try again later.'); return; }
-  const form = bodyOf(request);
   const motion = cleanText(form.motion, 300);
   const message = cleanText(form.message, 4000);
   if (motion.length < 5) { errorJson(response, 400, 'Choose a motion before starting.'); return; }

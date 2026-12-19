@@ -89,3 +89,41 @@
   --success-bg: #d9e7d6;
   --error-bg: #f4dfe1;
 }
+
+/* Papertrail · TEA palettes (transplanted from its design system) */
+:root[data-theme="linen"] {
+  color-scheme: light;
+  --canvas: #faf7f2;
+  --surface: #ffffff;
+  --surface-raised: #f4ede4;
+  --surface-soft: #eaecce;
+  --field: #faf8f4;
+  --ink: #101a47;
+  --muted: #464f73;
+  --line: #e4dacf;
+  --brand: #101a47;
+  --brand-strong: #080f30;
+  --accent: #b5b569;
+  --accent-soft: #eaecce;
+  --deep: #101a47;
+  --success-bg: #e9f9d7;
+  --error-bg: #fceeea;
+}
+:root[data-theme="espresso"] {
+  color-scheme: dark;
+  --canvas: #14100e;
+  --surface: #1f1815;
+  --surface-raised: #2a201c;
+  --surface-soft: #3d2d14;
+  --field: #241c18;
+  --ink: #faf3e8;
+  --muted: #d6c3ae;
+  --line: #382b24;
+  --brand: #e5a93c;
+  --brand-strong: #f2c15f;
+  --accent: #7dd3a8;
+  --accent-soft: #173426;
+  --deep: #0e0b09;
+  --success-bg: #d9e7d6;
+  --error-bg: #f4dfe1;
+}
