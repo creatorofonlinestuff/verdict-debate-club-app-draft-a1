@@ -11,6 +11,7 @@ import { argon2id } from 'hash-wasm';
 import { DEBATE_FORMATS, applyRoomAction, createRoomTimerState, normalizeFormatId, parseRoomTimerState, timerSnapshot } from './shared/debate-formats.js';
 import { createMotionVault } from './shared/motion-vault.mjs';
 import { appealAllowance, evaluateGuestCap, normalizeAppealDecision, normalizeGuestCap, offlineAppealDecision } from './shared/guest-guard.js';
+import { SUB_ADMIN_PERMISSIONS, adminLevelFor, canManageTarget, hasPermission, normalizeAdminRole, parsePermissions } from './shared/rbac.js';
 import { DEFAULT_INTEGRITY_MODE, INTEGRITY_EVENTS, INTEGRITY_MODES, applyIntegrityEvent, integritySnapshot, parseIntegrityState, setIntegrityMode, unlockIntegrityState } from './shared/round-integrity.js';
 
 const scrypt = promisify(scryptCallback);
@@ -75,6 +76,9 @@ const abuseSalt = (() => {
   }
 })();
 const guestAccountCap = normalizeGuestCap(serverEnv('GUEST_ACCOUNT_CAP'));
+// Root admin identity. Env-matched, so it cannot be revoked or locked out.
+const ownerEmail = serverEnv('OWNER_EMAIL').trim();
+const ownerUserId = serverEnv('OWNER_USER_ID').trim();
 database.exec(`
   pragma journal_mode = WAL;
   pragma foreign_keys = ON;
@@ -299,6 +303,22 @@ database.exec(`
     action text not null, detail text, created_at text not null
   );
   create index if not exists access_events_ip_idx on access_events(ip_hash,created_at desc);
+  create table if not exists admin_roles (
+    user_id text primary key references users(id) on delete cascade,
+    role text not null check(role in ('admin','sub_admin')),
+    permissions text not null default '[]',
+    granted_by text references users(id) on delete set null,
+    created_at text not null, updated_at text not null
+  );
+  create table if not exists admin_audit_logs (
+    id text primary key, actor_id text, target_user_id text, action text not null,
+    detail text, created_at text not null
+  );
+  create index if not exists admin_audit_created_idx on admin_audit_logs(created_at desc);
+  create table if not exists admin_invites (
+    id text primary key, code_hash text not null unique, created_by text not null references users(id) on delete cascade,
+    created_at text not null, used_at text, used_by text
+  );
 `);
 
 // `create table if not exists` cannot add a column to an existing table, so
@@ -799,6 +819,44 @@ function guestUserRow(userId) {
 function logAccessEvent(ipHash, fingerprintHash, action, detail) {
   prepared('insert into access_events(id,ip_hash,fingerprint_hash,action,detail,created_at) values(?,?,?,?,?,?)')
     .run(randomUUID(), ipHash, fingerprintHash, action, String(detail ?? '').slice(0, 400), now());
+}
+
+// ---- Admin hierarchy --------------------------------------------------------
+// Owner (env-matched) > Admin > Sub-admin (granular permissions) > Member.
+// Rules live in shared/rbac.js; this section only reads/writes the database.
+function adminContext(user) {
+  if (!user) return { level: null, permissions: [], storedRole: 'member' };
+  const row = prepared('select * from admin_roles where user_id=?').get(user.id);
+  const level = adminLevelFor({ userId: user.id, userEmail: user.email, ownerUserId, ownerEmail, grantedRole: row?.role ?? '' });
+  const permissions = level === 'sub_admin' ? parsePermissions(boardJson(row?.permissions, [])) : level ? [...SUB_ADMIN_PERMISSIONS] : [];
+  return { level, permissions, storedRole: row?.role ?? 'member' };
+}
+
+function auditAdmin(actor, targetUserId, action, detail) {
+  prepared('insert into admin_audit_logs(id,actor_id,target_user_id,action,detail,created_at) values(?,?,?,?,?,?)')
+    .run(randomUUID(), actor?.id ?? null, targetUserId ?? null, action, String(detail ?? '').slice(0, 600), now());
+}
+
+function requireAdminAccess(user) {
+  if (!user) throw Object.assign(new Error('Sign in to continue.'), { status: 401 });
+  if (user.status === 'restricted') throw Object.assign(new Error('This account is restricted.'), { status: 403, code: 'restricted' });
+  const context = adminContext(user);
+  if (!context.level) throw Object.assign(new Error('Admin access is required.'), { status: 403 });
+  return context;
+}
+
+function requireAdminPermission(user, permission) {
+  const context = requireAdminAccess(user);
+  if (!hasPermission({ level: context.level, permissions: context.permissions, permission })) {
+    throw Object.assign(new Error('You do not have permission to do that.'), { status: 403 });
+  }
+  return context;
+}
+
+function adminTarget(targetUserId) {
+  const target = prepared('select id,email,display_name,role,club_id,status from users where id=?').get(String(targetUserId));
+  if (!target) throw Object.assign(new Error('That user was not found.'), { status: 404 });
+  return { target, context: adminContext(target) };
 }
 
 function currentUser(request) {
@@ -2484,9 +2542,13 @@ async function handleApi(request, response) {
       const inviteCode = String(form.invite_code || '').trim();
       if (clubName && inviteCode) throw Object.assign(new Error('Choose club setup or an invitation code, not both.'), { status: 400 });
       let invite = null;
+      let adminInvite = null;
       if (inviteCode) {
         invite = prepared('select id,club_id,role from invitations where token_hash=? and used_at is null and expires_at>?').get(hash(inviteCode), Date.now());
-        if (!invite) throw Object.assign(new Error('That invitation code has expired or has already been used.'), { status: 400 });
+        if (!invite) {
+          adminInvite = prepared('select id from admin_invites where code_hash=? and used_at is null').get(hash(inviteCode));
+          if (!adminInvite) throw Object.assign(new Error('That invitation code has expired or has already been used.'), { status: 400 });
+        }
       }
       if (prepared('select 1 from users where email=?').get(email)) throw Object.assign(new Error('An account with this email already exists. Sign in instead.'), { status: 409 });
       const passwordHash = await hashLocalPassword(password);
@@ -2503,6 +2565,10 @@ async function handleApi(request, response) {
           prepared('insert into club_memberships(club_id,user_id,role,created_at) values(?,?,?,?)').run(clubId, userId, role, now());
           const consumed = prepared('update invitations set used_at=? where id=? and used_at is null and expires_at>?').run(now(), invite.id, Date.now());
           if (!consumed.changes) throw Object.assign(new Error('That invitation was just used. Ask your organiser for a new code.'), { status: 409 });
+        }
+        if (adminInvite) {
+          const consumed = prepared('update admin_invites set used_at=?,used_by=? where id=? and used_at is null').run(now(), userId, adminInvite.id);
+          if (!consumed.changes) throw Object.assign(new Error('That invitation was just used. Ask an admin for a new code.'), { status: 409 });
         }
         database.exec('commit');
       } catch (error) { database.exec('rollback'); throw error; }
@@ -2548,7 +2614,11 @@ async function handleApi(request, response) {
       const ipHash = signalHash(`ip:${clientIp(request)}`);
       const fingerprintHash = deviceSignal(request, form);
       const signals = guestSignals(ipHash, fingerprintHash);
-      const decision = evaluateGuestCap({ ...signals, cap: guestAccountCap });
+      const actor = currentUser(request);
+      const actorContext = actor ? adminContext(actor) : null;
+      // Admins granted multi-account permission are exempt from the cap.
+      const multiAccountExempt = hasPermission({ level: actorContext?.level ?? null, permissions: actorContext?.permissions ?? [], permission: 'can_create_multiple_accounts' });
+      const decision = multiAccountExempt ? { allowed: true, sharedNetwork: false, reason: '' } : evaluateGuestCap({ ...signals, cap: guestAccountCap });
       if (!decision.allowed && signals.deviceCount >= guestAccountCap + 5) {
         logAccessEvent(ipHash, fingerprintHash, 'guest-blocked', decision.reason);
         throw Object.assign(new Error(decision.reason), { status: 403, code: 'guest_limit' });
@@ -2685,6 +2755,119 @@ async function handleApi(request, response) {
       prepared('update users set email=?,display_name=?,password_salt=?,password_hash=? where id=?').run(email, displayName, '', passwordHash, linkUser.id);
       prepared('delete from guest_accounts where user_id=?').run(linkUser.id);
       return json(response, 200, { user: safeUser(guestUserRow(linkUser.id)), message: 'Your guest progress is now linked to an email account.' });
+    }
+
+    // ---- Admin and roles ------------------------------------------------------
+    if (path === '/api/admin/me' && method === 'GET') {
+      const me = currentUser(request);
+      if (!me) return json(response, 200, { admin: { level: null, permissions: [], storedRole: 'member' }, ownerConfigured: Boolean(ownerEmail || ownerUserId), subAdminPermissions: SUB_ADMIN_PERMISSIONS });
+      const context = adminContext(me);
+      return json(response, 200, {
+        admin: { level: context.level, permissions: context.permissions, storedRole: context.storedRole },
+        ownerConfigured: Boolean(ownerEmail || ownerUserId),
+        subAdminPermissions: SUB_ADMIN_PERMISSIONS,
+      });
+    }
+    if (path === '/api/admin/users' && method === 'GET') {
+      const adminUser = currentUser(request);
+      requireAdminAccess(adminUser);
+      const search = boardText(url.searchParams.get('search'), 120).toLowerCase();
+      const rows = prepared(`select u.id,u.email,u.display_name,u.role,u.status,u.created_at,g.id as guest_id,a.role as admin_role
+        from users u left join guest_accounts g on g.user_id=u.id left join admin_roles a on a.user_id=u.id
+        where ?='' or lower(u.email) like ? or lower(u.display_name) like ? or lower(coalesce(g.id,'')) like ?
+        order by u.created_at desc limit 50`).all(search, `%${search}%`, `%${search}%`, `%${search}%`);
+      return json(response, 200, {
+        users: rows.map(row => {
+          const context = adminContext({ id: row.id, email: row.email });
+          return {
+            id: row.id, email: row.email, displayName: row.display_name, role: row.role, status: row.status,
+            createdAt: row.created_at, guestId: row.guest_id ?? null, adminLevel: context.level,
+            adminRole: row.admin_role ?? null, permissions: context.level === 'sub_admin' ? context.permissions : [],
+            isOwner: context.level === 'owner',
+          };
+        }),
+      });
+    }
+    const adminRoleMatch = /^\/api\/admin\/users\/([0-9a-zA-Z-]+)\/role$/.exec(path);
+    if (adminRoleMatch && method === 'POST') {
+      const adminUser = currentUser(request);
+      const context = requireAdminAccess(adminUser);
+      if (context.level !== 'owner' && context.level !== 'admin') throw Object.assign(new Error('Only the owner or an admin can change roles.'), { status: 403 });
+      const { target, context: targetContext } = adminTarget(adminRoleMatch[1]);
+      const decision = canManageTarget({ actorLevel: context.level, actorId: adminUser.id, targetLevel: targetContext.level, targetId: target.id, action: 'role_change' });
+      if (!decision.allowed) throw Object.assign(new Error(decision.reason), { status: 403 });
+      const form = await body(request);
+      const role = normalizeAdminRole(form.role);
+      if (role === 'owner') throw Object.assign(new Error('The owner role comes from the server configuration, not the app.'), { status: 400 });
+      const permissions = role === 'sub_admin' ? parsePermissions(form.permissions) : [];
+      if (role === 'member') {
+        prepared('delete from admin_roles where user_id=?').run(target.id);
+      } else {
+        prepared('insert into admin_roles(user_id,role,permissions,granted_by,created_at,updated_at) values(?,?,?,?,?,?) on conflict(user_id) do update set role=excluded.role,permissions=excluded.permissions,granted_by=excluded.granted_by,updated_at=excluded.updated_at')
+          .run(target.id, role, JSON.stringify(permissions), adminUser.id, now(), now());
+      }
+      auditAdmin(adminUser, target.id, 'role_changed', JSON.stringify({ role, permissions }));
+      return json(response, 200, { ok: true, role, permissions });
+    }
+    const adminRestrictMatch = /^\/api\/admin\/users\/([0-9a-zA-Z-]+)\/restrict$/.exec(path);
+    if (adminRestrictMatch && method === 'POST') {
+      const adminUser = currentUser(request);
+      const context = requireAdminPermission(adminUser, 'can_restrict_or_unban_users');
+      const { target, context: targetContext } = adminTarget(adminRestrictMatch[1]);
+      const decision = canManageTarget({ actorLevel: context.level, actorId: adminUser.id, targetLevel: targetContext.level, targetId: target.id, action: 'restrict' });
+      if (!decision.allowed) throw Object.assign(new Error(decision.reason), { status: 403 });
+      const form = await body(request);
+      const restricted = form.restricted === true;
+      const reason = boardText(form.reason, 300) || (restricted ? 'Access restricted by an administrator.' : '');
+      prepared('update users set status=? where id=?').run(restricted ? 'restricted' : 'active', target.id);
+      if (prepared('select 1 from guest_accounts where user_id=?').get(target.id)) {
+        prepared('update guest_accounts set status=?,restricted_reason=? where user_id=?').run(restricted ? 'restricted' : 'active', restricted ? reason : null, target.id);
+      }
+      auditAdmin(adminUser, target.id, restricted ? 'user_restricted' : 'user_restored', reason);
+      return json(response, 200, { ok: true, restricted });
+    }
+    if (path === '/api/admin/audit' && method === 'GET') {
+      requireAdminPermission(currentUser(request), 'can_view_audit_logs');
+      const rows = prepared('select * from admin_audit_logs order by created_at desc limit 50').all();
+      return json(response, 200, { logs: rows.map(row => ({ id: row.id, actorId: row.actor_id, targetUserId: row.target_user_id, action: row.action, detail: row.detail, createdAt: row.created_at })) });
+    }
+    if (path === '/api/admin/appeals' && method === 'GET') {
+      requireAdminPermission(currentUser(request), 'can_review_appeals');
+      const rows = prepared('select a.*, u.display_name, u.email from guest_appeals a join users u on u.id=a.user_id order by a.created_at desc limit 20').all();
+      return json(response, 200, {
+        appeals: rows.map(row => ({ id: row.id, userId: row.user_id, displayName: row.display_name, email: row.email, justification: row.justification, decision: parseJsonValue(row.decision), createdAt: row.created_at })),
+      });
+    }
+    const adminAppealMatch = /^\/api\/admin\/appeals\/([0-9a-zA-Z-]+)\/decision$/.exec(path);
+    if (adminAppealMatch && method === 'POST') {
+      const adminUser = currentUser(request);
+      requireAdminPermission(adminUser, 'can_review_appeals');
+      const form = await body(request);
+      const approved = form.approved === true;
+      const note = boardText(form.note, 400);
+      const appeal = prepared('select * from guest_appeals where id=?').get(adminAppealMatch[1]);
+      if (!appeal) throw Object.assign(new Error('That appeal was not found.'), { status: 404 });
+      const decision = {
+        ...(parseJsonValue(appeal.decision) ?? {}),
+        approved,
+        reason: note || (approved ? 'Access restored by an administrator.' : 'Access review upheld by an administrator.'),
+        overridden: true,
+      };
+      prepared('update guest_appeals set approved=?,decision=? where id=?').run(approved ? 1 : 0, JSON.stringify(decision), appeal.id);
+      if (approved) {
+        prepared("update users set status='active' where id=?").run(appeal.user_id);
+        prepared("update guest_accounts set status='active',restricted_reason=null where user_id=?").run(appeal.user_id);
+      }
+      auditAdmin(adminUser, appeal.user_id, approved ? 'appeal_approved' : 'appeal_denied', note);
+      return json(response, 200, { decision });
+    }
+    if (path === '/api/admin/invites' && method === 'POST') {
+      const adminUser = currentUser(request);
+      requireAdminPermission(adminUser, 'can_invite_members');
+      const code = randomBytes(18).toString('base64url');
+      prepared('insert into admin_invites(id,code_hash,created_by,created_at) values(?,?,?,?)').run(randomUUID(), hash(code), adminUser.id, now());
+      auditAdmin(adminUser, null, 'invite_created', '');
+      return json(response, 201, { code });
     }
 
     const user = currentUser(request);

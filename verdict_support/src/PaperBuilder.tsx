@@ -250,7 +250,7 @@ export function PaperBuilder({ skills, accessToken, preview }: { skills: Skill[]
         <label className="field">Paper title<input value={title} onChange={event => setTitle(event.target.value)} maxLength={200} placeholder="For example: Transport &amp; fairness practice paper" /></label>
         <label className="field">Topic or motion<input value={topic} onChange={event => setTopic(event.target.value)} maxLength={300} placeholder="This House would make public transport free…" /></label>
         <div className="two-fields">
-          <label className="field">Format<select value={format} onChange={event => setFormat(event.target.value)}><option>Classroom practice</option><option>World Schools</option><option>British Parliamentary</option><option>Public Forum</option><option>Custom exam</option></select></label>
+          <label className="field">Format<select value={format} onChange={event => setFormat(event.target.value)}><option>Classroom practice</option><option>World Schools</option><option>British Parliamentary</option><option>Public Forum</option><option>World Scholar's Cup</option><option>Model United Nations</option><option>Indian Parliamentary</option><option>Custom exam</option></select></label>
           <label className="field">Challenge<select value={difficulty} onChange={event => setDifficulty(event.target.value as typeof difficulty)}><option value="gentle">Gentle start</option><option value="balanced">Balanced</option><option value="stretch">Thoughtful stretch</option></select></label>
         </div>
         <div className="two-fields">

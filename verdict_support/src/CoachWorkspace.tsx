@@ -234,6 +234,9 @@ export function CoachWorkspace({
             <option value="British Parliamentary">British Parliamentary</option>
             <option value="Lincoln-Douglas">Lincoln-Douglas</option>
             <option value="Public Forum">Public Forum</option>
+            <option value="World Scholar's Cup">World Scholar's Cup</option>
+            <option value="Model United Nations">Model United Nations</option>
+            <option value="Indian Parliamentary">Indian Parliamentary</option>
             <option value="Classroom Practice">Classroom practice</option>
           </select>
         </label>

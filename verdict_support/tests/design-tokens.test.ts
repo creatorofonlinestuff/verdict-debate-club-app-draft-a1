@@ -125,6 +125,7 @@ test('every --vs-* token used by the new layers is defined', () => {
     'styles/flow-lab.css',
     'styles/test-lab.css',
     'styles/guest-access.css',
+    'styles/admin-dashboard.css',
     'styles/states.css',
   ];
   const css = layerFiles.map(read).join('\n');
