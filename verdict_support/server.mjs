@@ -14,6 +14,14 @@ import { appealAllowance, evaluateGuestCap, normalizeAppealDecision, normalizeGu
 import { SUB_ADMIN_PERMISSIONS, adminLevelFor, canManageTarget, hasPermission, normalizeAdminRole, parsePermissions } from './shared/rbac.js';
 import { DEFAULT_INTEGRITY_MODE, INTEGRITY_EVENTS, INTEGRITY_MODES, applyIntegrityEvent, integritySnapshot, parseIntegrityState, setIntegrityMode, unlockIntegrityState } from './shared/round-integrity.js';
 
+// server.mjs is the local development server (SQLite + Vite middleware). On
+// Vercel the API runs from /api (serverless/routes.ts) against Supabase, so
+// SQLite is never opened there - no file writes on the serverless platform.
+if (process.env.VERCEL) {
+  console.error('server.mjs is for local development. Deploy the /api serverless functions instead.');
+  process.exit(1);
+}
+
 const scrypt = promisify(scryptCallback);
 const runtimeEnv = loadEnv(process.env.NODE_ENV === 'production' ? 'production' : 'development', process.cwd(), '');
 const serverEnv = name => process.env[name] ?? runtimeEnv[name] ?? '';
