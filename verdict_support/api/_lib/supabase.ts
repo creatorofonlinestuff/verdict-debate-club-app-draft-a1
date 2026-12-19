@@ -1,6 +1,6 @@
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { adminLevelFor, parsePermissions, type AdminLevel, type SubAdminPermission } from '../shared/rbac.js';
-import { envValue, type Env } from './core';
+﻿import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { adminLevelFor, parsePermissions, type AdminLevel, type SubAdminPermission } from '../../shared/rbac.js';
+import { envValue, type Env } from './core.js';
 
 // Supabase plumbing for the serverless API. User-scoped reads go through the
 // caller's JWT so row level security applies; privileged writes (guest

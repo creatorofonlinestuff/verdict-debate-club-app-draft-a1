@@ -1,4 +1,4 @@
-{
+﻿{
   "name": "verdict-support",
   "version": "2.0.0",
   "private": true,
@@ -11,7 +11,7 @@
     "dev": "node server.mjs",
     "start": "node server.mjs",
     "build": "tsc -b && vite build",
-    "typecheck:api": "tsc --noEmit --strict --target es2022 --module esnext --moduleResolution bundler --lib es2022,dom --skipLibCheck --types node serverless/core.ts serverless/routes.ts serverless/supabase.ts \"api/[...route].ts\"",
+    "typecheck:api": "tsc --noEmit --strict --target es2022 --module esnext --moduleResolution bundler --lib es2022,dom --skipLibCheck --types node api/_lib/core.ts api/_lib/routes.ts api/_lib/supabase.ts \"api/[...route].ts\"",
     "preview": "node server.mjs",
     "test": "tsx --test tests/*.test.ts"
   },

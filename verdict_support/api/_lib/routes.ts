@@ -1,15 +1,15 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+﻿import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { canManageTarget, hasPermission, normalizeAdminRole, parsePermissions, SUB_ADMIN_PERMISSIONS } from '../shared/rbac.js';
-import { appealAllowance, evaluateGuestCap, normalizeAppealDecision, normalizeGuestCap, offlineAppealDecision } from '../shared/guest-guard.js';
+import { canManageTarget, hasPermission, normalizeAdminRole, parsePermissions, SUB_ADMIN_PERMISSIONS } from '../../shared/rbac.js';
+import { appealAllowance, evaluateGuestCap, normalizeAppealDecision, normalizeGuestCap, offlineAppealDecision } from '../../shared/guest-guard.js';
 import {
   bearerToken, clientIp, envValue, errorJson, json, limitRequest, matchRoute,
   type ApiRequest, type ApiResponse, type Env,
-} from './core';
+} from './core.js';
 import {
   adminContextFor, guestStateFor, readCloudConfig, serviceClient, userClient, verifyToken,
   type AuthUser, type CloudConfig,
-} from './supabase';
+} from './supabase.js';
 
 // Serverless equivalent of the local server's core routes. Every handler
 // validates the cheap things first (method, token shape, payload) before doing

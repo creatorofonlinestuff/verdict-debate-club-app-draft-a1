@@ -1,6 +1,6 @@
-import assert from 'node:assert/strict';
+﻿import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bearerToken, clientIp, limitRequest, matchRoute, normalizePath, resetLimiter } from '../serverless/core.ts';
+import { bearerToken, clientIp, limitRequest, matchRoute, normalizePath, resetLimiter } from '../api/_lib/core.ts';
 
 test('paths normalise before routing', () => {
   assert.equal(normalizePath('/api/health?x=1'), '/api/health');

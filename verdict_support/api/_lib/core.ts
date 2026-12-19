@@ -1,4 +1,4 @@
-// Shared primitives for the Vercel serverless API. Pure where possible so the
+﻿// Shared primitives for the Vercel serverless API. Pure where possible so the
 // routing and rate-limit rules are unit tested without a running function.
 
 export type ApiRequest = {

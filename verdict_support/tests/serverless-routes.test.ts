@@ -1,7 +1,7 @@
-import assert from 'node:assert/strict';
+﻿import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { handleRequest } from '../serverless/routes.ts';
-import type { ApiRequest } from '../serverless/core.ts';
+import { handleRequest } from '../api/_lib/routes.ts';
+import type { ApiRequest } from '../api/_lib/core.ts';
 
 const fakeResponse = () => {
   const state = { status: 0, body: undefined as unknown, headers: {} as Record<string, string> };
