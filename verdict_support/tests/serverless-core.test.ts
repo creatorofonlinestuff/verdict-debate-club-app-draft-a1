@@ -1,4 +1,4 @@
-﻿import assert from 'node:assert/strict';
+import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { bearerToken, clientIp, limitRequest, matchRoute, normalizePath, resetLimiter } from '../api/_lib/core.ts';
 

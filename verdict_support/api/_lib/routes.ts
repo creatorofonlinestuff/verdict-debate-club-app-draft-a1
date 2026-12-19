@@ -1,4 +1,4 @@
-﻿import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { canManageTarget, hasPermission, normalizeAdminRole, parsePermissions, SUB_ADMIN_PERMISSIONS } from '../../shared/rbac.js';
 import { appealAllowance, evaluateGuestCap, normalizeAppealDecision, normalizeGuestCap, offlineAppealDecision } from '../../shared/guest-guard.js';

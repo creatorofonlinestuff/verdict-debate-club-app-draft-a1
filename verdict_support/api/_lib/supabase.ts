@@ -1,4 +1,4 @@
-﻿import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { adminLevelFor, parsePermissions, type AdminLevel, type SubAdminPermission } from '../../shared/rbac.js';
 import { envValue, type Env } from './core.js';
 
