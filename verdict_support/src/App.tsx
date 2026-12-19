@@ -11,6 +11,13 @@ import { CoachWorkspace } from './CoachWorkspace';
 import { PaperBuilder } from './PaperBuilder';
 import { PortfolioView } from './components/PortfolioView';
 import { StudyVault } from './components/StudyVault';
+import { MotionGenerator } from './components/MotionGenerator';
+import { TimeGreeting } from './components/TimeGreeting';
+import { BoardStudio } from './components/BoardStudio';
+import { FlowLab } from './components/FlowLab';
+import { TestLab } from './components/TestLab';
+import { GuestLinkModal, RestrictedAccess } from './components/GuestAccess';
+import { clearGuestCredentials, deviceFingerprint, readGuestCredentials, saveGuestCredentials } from './lib/guest';
 
 export type UploadedNote = {
   id: string;
@@ -83,7 +90,7 @@ export default function App() {
   const [reflections, setReflections] = useState<Reflection[]>([]);
   const [mentorFeedback, setMentorFeedback] = useState<MentorFeedback[]>([]);
   const [mentorGrades, setMentorGrades] = useState<{ id: string; score: number; evidence: string; created_at: string; criterion_title: string; criterion_description?: string }[]>([]);
-  const [activeTab, setActiveTab] = useState<'overview' | 'development' | 'motions' | 'goals' | 'coach' | 'paper' | 'portfolio' | 'vault'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'development' | 'motions' | 'goals' | 'coach' | 'paper' | 'portfolio' | 'vault' | 'boards' | 'flow' | 'tests'>('overview');
   const [motions, setMotions] = useState<MotionWithSkills[]>([]);
   const [motionPreferences, setMotionPreferences] = useState<MotionPreferences>(defaultMotionPreferences);
   const [preferencesLoadedFor, setPreferencesLoadedFor] = useState('');
@@ -92,6 +99,7 @@ export default function App() {
   const [reflectionOpen, setReflectionOpen] = useState(false);
   const [debateOpen, setDebateOpen] = useState(false);
   const [goalOpen, setGoalOpen] = useState(false);
+  const [linkOpen, setLinkOpen] = useState(false);
   const [assessmentSkill, setAssessmentSkill] = useState('');
   const [assessmentScore, setAssessmentScore] = useState('3');
   const [assessmentEvidence, setAssessmentEvidence] = useState('');
@@ -133,7 +141,19 @@ export default function App() {
 
   useEffect(() => {
     if (!supabase) {
-      localApi<{ user: LocalAccount | null }>('/api/auth/session').then(({ user }) => {
+      (async () => {
+        let user: LocalAccount | null = null;
+        try { user = (await localApi<{ user: LocalAccount | null }>('/api/auth/session')).user; } catch { user = null; }
+        if (!user) {
+          // Persistent guest ID: the HttpOnly cookie may be gone while the
+          // guest credentials survived in this browser, so try to resume.
+          const credentials = readGuestCredentials();
+          if (credentials) {
+            try {
+              user = (await localApi<{ user: LocalAccount }>('/api/guest/resume', { method: 'POST', body: { guestId: credentials.id, secret: credentials.secret, fingerprint: deviceFingerprint() } })).user;
+            } catch { clearGuestCredentials(); }
+          }
+        }
         if (user) {
           setLocalAccount(user);
           setProfile({ id: user.id, display_name: user.display_name, role: user.role });
@@ -142,14 +162,27 @@ export default function App() {
           sessionStorage.removeItem('verdict-preview-role');
         }
         setAuthLoading(false);
-      }).catch(() => setAuthLoading(false));
+      })();
       return;
     }
     supabase.auth.getSession().then(({ data }) => {
       setSession(data.session);
       if (data.session) { setPreviewRole(null); sessionStorage.removeItem('verdict-preview-role'); }
       setAuthLoading(false);
-    }).catch(() => { setSession(null); setAuthLoading(false); });
+    }).catch(async () => {
+      // Primary cloud auth is unreachable. Fall back to the local server
+      // session so an outage at Supabase/Firebase never locks a learner out.
+      try {
+        const { user } = await localApi<{ user: LocalAccount | null }>('/api/auth/session');
+        if (user) {
+          setLocalAccount(user);
+          setProfile({ id: user.id, display_name: user.display_name, role: user.role });
+          setRoleMode(user.role);
+        }
+      } catch { /* the local server is unreachable too */ }
+      setSession(null);
+      setAuthLoading(false);
+    });
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, nextSession) => {
       setSession(nextSession);
       if (nextSession) { setPreviewRole(null); sessionStorage.removeItem('verdict-preview-role'); }
@@ -297,6 +330,24 @@ export default function App() {
     estimate: estimateSkill(shownObservations.filter(item => item.skill_id === skill.id)),
   })), [shownSkills, shownObservations]);
   const shownRecommendation = useMemo(() => recommendMotion(shownMotions, shownSkills, shownObservations, shownGoals, shownDebates, motionPreferences), [shownMotions, shownSkills, shownObservations, shownGoals, shownDebates, motionPreferences]);
+
+  async function startGuest() {
+    setBusy(true);
+    setMessage(null);
+    try {
+      const result = await localApi<{ user: LocalAccount; guest: { id: string; secret: string } }>('/api/guest/start', { method: 'POST', body: { fingerprint: deviceFingerprint() } });
+      saveGuestCredentials(result.guest);
+      setLocalAccount(result.user);
+      setProfile({ id: result.user.id, display_name: result.user.display_name, role: result.user.role });
+      setRoleMode('student');
+      setPreviewRole(null);
+      sessionStorage.removeItem('verdict-preview-role');
+    } catch (error) {
+      setMessage({ type: 'error', text: errorText(error) });
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function handleAuth(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -640,6 +691,7 @@ export default function App() {
   const studentWorkspace = <StudentWorkspace
     profile={workspaceProfile} user={workspaceUser} activeTab={activeTab} setActiveTab={setActiveTab}
     accessToken={session?.access_token}
+    guest={Boolean(localAccount?.guest)} onLinkGuest={() => setLinkOpen(true)}
     loading={isPreviewStudent ? false : workspaceLoading} workspaceError={isPreviewStudent ? '' : workspaceError} skills={shownSkills} estimates={shownEstimates} motions={shownMotions} motionRecommendation={shownRecommendation} motionPreferences={motionPreferences} onMotionPreferencesChange={setMotionPreferences}
     debates={shownDebates} goals={shownGoals} reflections={shownReflections} mentorFeedback={shownFeedback} observations={shownObservations} grades={mentorGrades} signOut={isPreviewStudent ? leavePreview : signOut}
     onAssess={() => setAssessmentOpen(true)} message={message} preview={isPreviewStudent} onResetPreview={resetPreview}
@@ -666,6 +718,7 @@ export default function App() {
     {reflectionOpen && <ReflectionModal debates={shownDebates} busy={saveBusy} onClose={() => setReflectionOpen(false)} onSave={saveReflection} />}
     {goalOpen && <GoalModal skills={shownSkills} busy={saveBusy} onClose={() => setGoalOpen(false)} onSave={saveGoal} />}
     {clubSetupOpen && <ModalFrame eyebrow="GROW YOUR DEBATE COMMUNITY" title="Start a club from scratch" lede="Create your club space, then invite a mentor and students. You can add your own assessment criteria and connect mentors to learners." onClose={() => setClubSetupOpen(false)}><form className="modal-form" onSubmit={createClub}><label className="field">Club name<input autoFocus minLength={2} maxLength={100} required value={clubDraft} onChange={event => setClubDraft(event.target.value)} placeholder="For example, Northside Debate Club" /></label><div className="notice-inline">You become the club organiser. Invite codes let members create accounts in your club.</div><button className="button primary full" disabled={clubBusy}>{clubBusy ? 'Creating your club…' : 'Create club and open organiser workspace'}</button></form></ModalFrame>}
+    {linkOpen && <GuestLinkModal onClose={() => setLinkOpen(false)} onLinked={user => { setLocalAccount(user); setProfile({ id: user.id, display_name: user.display_name, role: user.role }); }} />}
   </StudentWorkspace>;
 
   if (authLoading) return <main className="loading-screen"><div className="loader-mark">V</div><h1>Opening your private space</h1><p>Checking your saved session.</p></main>;
@@ -684,11 +737,12 @@ export default function App() {
         showPassword={showPassword} setShowPassword={setShowPassword}
         busy={busy} secondaryBusy={secondaryBusy} confirmationEmail={confirmationEmail}
         onResendConfirmation={handleResendConfirmation} onSendSignInLink={handleSendSignInLink}
-        message={message} onSubmit={handleAuth} onOAuth={startOAuth} onPreview={enterPreview} previewEnabled={false} showPasswordRecovery={Boolean(supabase)} oauthEnabled={Boolean(supabase)} firebaseEnabled={firebaseConfigured} localMode={!supabase}
+        message={message} onSubmit={handleAuth} onOAuth={startOAuth} onPreview={enterPreview} previewEnabled={false} onGuest={() => void startGuest()} guestEnabled={!supabase} showPasswordRecovery={Boolean(supabase)} oauthEnabled={Boolean(supabase)} firebaseEnabled={firebaseConfigured} localMode={!supabase}
       />
     </AuthLayout>
   );
 
+  if (!session?.user && localAccount?.status === 'restricted') return <RestrictedAccess account={localAccount} onSignOut={() => { clearGuestCredentials(); signOut(); }} onRestored={user => setLocalAccount(user)} />;
   if (!supabase && localAccount?.role === 'club_admin') return <ClubAdminWorkspace profile={localAccount} onSignOut={signOut} />;
   if (!supabase && localAccount?.role === 'mentor') return <LocalMentorWorkspace profile={localAccount} onSignOut={signOut} />;
 
@@ -718,11 +772,11 @@ type AuthPanelProps = {
   displayName: string; setDisplayName: (value: string) => void; clubName: string; setClubName: (value: string) => void; inviteCode: string; setInviteCode: (value: string) => void; email: string; setEmail: (value: string) => void;
   password: string; setPassword: (value: string) => void; confirmPassword: string; setConfirmPassword: (value: string) => void; showPassword: boolean; setShowPassword: (value: boolean) => void;
   busy: boolean; secondaryBusy: boolean; confirmationEmail: string; onResendConfirmation: () => void; onSendSignInLink: () => void;
-  message: { type: 'error' | 'success' | 'info'; text: string } | null; onSubmit: (event: FormEvent<HTMLFormElement>) => void; onOAuth: (provider: 'google' | 'azure') => void; onPreview: (role: 'student' | 'mentor') => void; previewEnabled: boolean; showPasswordRecovery: boolean; oauthEnabled: boolean; firebaseEnabled: boolean; localMode: boolean;
+  message: { type: 'error' | 'success' | 'info'; text: string } | null; onSubmit: (event: FormEvent<HTMLFormElement>) => void; onOAuth: (provider: 'google' | 'azure') => void; onPreview: (role: 'student' | 'mentor') => void; previewEnabled: boolean; onGuest: () => void; guestEnabled: boolean; showPasswordRecovery: boolean; oauthEnabled: boolean; firebaseEnabled: boolean; localMode: boolean;
 };
 
 function AuthPanel(props: AuthPanelProps) {
-  const { screen, setScreen, signupPath, setSignupPath, roleMode, setRoleMode, displayName, setDisplayName, clubName, setClubName, inviteCode, setInviteCode, email, setEmail, password, setPassword, confirmPassword, setConfirmPassword, showPassword, setShowPassword, busy, secondaryBusy, confirmationEmail, onResendConfirmation, onSendSignInLink, message, onSubmit, onOAuth, onPreview, previewEnabled, showPasswordRecovery, oauthEnabled, firebaseEnabled, localMode } = props;
+  const { screen, setScreen, signupPath, setSignupPath, roleMode, setRoleMode, displayName, setDisplayName, clubName, setClubName, inviteCode, setInviteCode, email, setEmail, password, setPassword, confirmPassword, setConfirmPassword, showPassword, setShowPassword, busy, secondaryBusy, confirmationEmail, onResendConfirmation, onSendSignInLink, message, onSubmit, onOAuth, onPreview, previewEnabled, onGuest, guestEnabled, showPasswordRecovery, oauthEnabled, firebaseEnabled, localMode } = props;
   const strength = passwordStrength(password);
   const savingPassword = screen === 'register' || screen === 'update-password';
   const loginTitles: Record<RoleMode, [string, string]> = {
@@ -749,6 +803,7 @@ function AuthPanel(props: AuthPanelProps) {
       <button type="button" role="tab" aria-selected={roleMode === 'mentor'} className={roleMode === 'mentor' ? 'selected' : ''} onClick={() => { setRoleMode('mentor'); }}><span>Mentor</span><span>Assigned students</span></button>
       <button type="button" role="tab" aria-selected={roleMode === 'club_admin'} className={roleMode === 'club_admin' ? 'selected' : ''} onClick={() => { setRoleMode('club_admin'); }}><span>Club organiser</span><span>Set criteria and support</span></button>
     </div>}
+    {screen === 'login' && guestEnabled && <button className="preview-entry guest-entry" type="button" onClick={onGuest} disabled={busy}><span className="preview-entry-icon">◌</span><span><b>Continue as guest</b><small>No email needed · your progress stays on this device</small></span><span className="preview-entry-arrow">↗</span></button>}
     {message && <Notice message={message} />}
     {screen === 'login' && previewEnabled && roleMode !== 'club_admin' && <button className="preview-entry" type="button" onClick={() => onPreview(roleMode)}><span className="preview-entry-icon">✦</span><span><b>Explore the {roleMode} workspace</b><small>Try a guided sample with no account needed</small></span><span className="preview-entry-arrow">↗</span></button>}
     {screen === 'login' && previewEnabled && <p className="preview-privacy-note">Sample activity stays in this browser and can be reset at any time.</p>}
@@ -812,17 +867,18 @@ function MicrosoftMark() {
 }
 
 function StudentWorkspace(props: {
-  profile: Profile; user: Pick<User, 'email'>; activeTab: 'overview' | 'development' | 'motions' | 'goals' | 'coach' | 'paper' | 'portfolio' | 'vault'; setActiveTab: (tab: 'overview' | 'development' | 'motions' | 'goals' | 'coach' | 'paper' | 'portfolio' | 'vault') => void; accessToken?: string;
+  profile: Profile; user: Pick<User, 'email'>; activeTab: 'overview' | 'development' | 'motions' | 'goals' | 'coach' | 'paper' | 'portfolio' | 'vault' | 'boards' | 'flow' | 'tests'; setActiveTab: (tab: 'overview' | 'development' | 'motions' | 'goals' | 'coach' | 'paper' | 'portfolio' | 'vault' | 'boards' | 'flow' | 'tests') => void; accessToken?: string;
   loading: boolean; workspaceError: string; skills: Skill[]; estimates: { skill: Skill; estimate: ReturnType<typeof estimateSkill> }[]; motions: MotionWithSkills[]; motionRecommendation: ReturnType<typeof recommendMotion>; motionPreferences: MotionPreferences; onMotionPreferencesChange: (preferences: MotionPreferences) => void;
   debates: Debate[]; goals: Goal[]; reflections: Reflection[]; mentorFeedback: MentorFeedback[]; observations: Observation[]; grades: { id: string; score: number; evidence: string; created_at: string; criterion_title: string; criterion_description?: string }[]; signOut: () => void; onAssess: () => void;
   message: { type: 'error' | 'success' | 'info'; text: string } | null; children: React.ReactNode;
   preview: boolean; onResetPreview: () => void;
+  guest: boolean; onLinkGuest: () => void;
   showClubSetup: boolean; onCreateClub: () => void;
   onAddDebate: (wording?: string) => void; onAddReflection: () => void; onAddGoal: () => void; onCompleteGoal: (goalId: string) => void;
   coachPersonaId: string; onPersonaChange: (id: string) => void; formatPreference: string | null; onFormatPreferenceChange: (format: string | null) => void;
   vaultNotes: UploadedNote[]; onVaultNotesChange: (notes: UploadedNote[]) => void;
 }) {
-  const { profile, user, activeTab, setActiveTab, accessToken, loading, workspaceError, skills, estimates, debates, goals, reflections, mentorFeedback, observations, grades, motions, motionRecommendation, motionPreferences, onMotionPreferencesChange, signOut, onAssess, message, children, preview, onResetPreview, showClubSetup, onCreateClub, onAddDebate, onAddReflection, onAddGoal, onCompleteGoal, coachPersonaId, onPersonaChange, formatPreference, onFormatPreferenceChange, vaultNotes, onVaultNotesChange } = props;
+  const { profile, user, activeTab, setActiveTab, accessToken, loading, workspaceError, skills, estimates, debates, goals, reflections, mentorFeedback, observations, grades, motions, motionRecommendation, motionPreferences, onMotionPreferencesChange, signOut, onAssess, message, children, preview, onResetPreview, guest, onLinkGuest, showClubSetup, onCreateClub, onAddDebate, onAddReflection, onAddGoal, onCompleteGoal, coachPersonaId, onPersonaChange, formatPreference, onFormatPreferenceChange, vaultNotes, onVaultNotesChange } = props;
   const firstName = profile.display_name?.split(' ')[0] || user.email?.split('@')[0] || 'Debater';
   const assessed = estimates.filter(item => item.estimate.evidenceCount > 0).length;
   return <div className="workspace-shell">
@@ -833,7 +889,7 @@ function StudentWorkspace(props: {
         <button className={activeTab === 'development' ? 'current' : ''} onClick={() => setActiveTab('development')}><span>⌁</span> Skill development</button>
         <button className={activeTab === 'motions' ? 'current' : ''} onClick={() => setActiveTab('motions')}><span>◇</span> Motion library</button>
         <button className={activeTab === 'paper' ? 'current' : ''} onClick={() => setActiveTab('paper')}><span>▣</span> Custom paper</button>
-        <button className={activeTab === 'coach' ? 'current' : ''} onClick={() => setActiveTab('coach')}><span>✳</span> AI debate coach</button>
+        <button className={activeTab === 'coach' ? 'current' : ''} onClick={() => setActiveTab('coach')}><span>✳</span> AI debate coach</button><button className={activeTab === 'boards' ? 'current' : ''} onClick={() => setActiveTab('boards')}><span>▦</span> Board studio</button><button className={activeTab === 'flow' ? 'current' : ''} onClick={() => setActiveTab('flow')}><span>▥</span> Flow &amp; delivery</button><button className={activeTab === 'tests' ? 'current' : ''} onClick={() => setActiveTab('tests')}><span>✓</span> Test lab</button>
         <button className={activeTab === 'goals' ? 'current' : ''} onClick={() => setActiveTab('goals')}><span>◎</span> Goals</button>
         <button className={activeTab === 'portfolio' ? 'current' : ''} onClick={() => setActiveTab('portfolio')}><span>📁</span> Portfolio</button>
         <button className={activeTab === 'vault' ? 'current' : ''} onClick={() => setActiveTab('vault')}><span>📓</span> Study Vault</button>
@@ -844,12 +900,13 @@ function StudentWorkspace(props: {
       <div className="sidebar-note"><span className="note-spark">✳</span><b>Built around your next step</b><p>Your progress is personal. This space has no public rankings.</p></div>
       <button className="account-row" onClick={signOut}><span className="account-avatar">{firstName.slice(0, 1).toUpperCase()}</span><span><b>{preview ? 'Exit preview' : firstName}</b><small>{preview ? 'Sample learning space' : 'Student account'}</small></span><span className="logout-icon">↗</span></button>
     </aside>
-    <main className="workspace-main"><header className="workspace-header"><div><p className="eyebrow purple">VERDICT SUPPORT <span className="crumb">/</span> STUDENT</p><h1>{activeTab === 'overview' ? 'Your development space' : activeTab === 'development' ? 'Skill development' : activeTab === 'motions' ? 'Motion library' : activeTab === 'paper' ? 'Custom paper builder' : activeTab === 'coach' ? 'AI debate coach' : 'Development goals'}</h1></div><div className="header-right"><ThemePicker /><span className="privacy-pill"><i /> {preview ? 'SAMPLE WORKSPACE' : 'PRIVATE WORKSPACE'}</span><button className="avatar-button" onClick={signOut} aria-label={preview ? 'Exit preview' : 'Sign out'}>{firstName.slice(0, 1).toUpperCase()}</button></div></header>
+    <main className="workspace-main"><header className="workspace-header"><div><p className="eyebrow purple">VERDICT SUPPORT <span className="crumb">/</span> STUDENT</p><h1>{activeTab === 'overview' ? 'Your development space' : activeTab === 'development' ? 'Skill development' : activeTab === 'motions' ? 'Motion library' : activeTab === 'paper' ? 'Custom paper builder' : activeTab === 'coach' ? 'AI debate coach' : activeTab === 'boards' ? 'Board studio' : activeTab === 'flow' ? 'Flow & delivery lab' : activeTab === 'tests' ? 'Test lab' : 'Development goals'}</h1></div><div className="header-right"><ThemePicker /><span className="privacy-pill"><i /> {preview ? 'SAMPLE WORKSPACE' : 'PRIVATE WORKSPACE'}</span><button className="avatar-button" onClick={signOut} aria-label={preview ? 'Exit preview' : 'Sign out'}>{firstName.slice(0, 1).toUpperCase()}</button></div></header>
+      {guest && <aside className="guest-banner"><div><b>You are using a guest ID.</b><span>Your progress is saved on this device. Add an email so it survives clearing this browser.</span></div><button type="button" className="button secondary" onClick={onLinkGuest}>Add an email <span aria-hidden="true">↗</span></button></aside>}
       {preview && <aside className="sample-banner"><div><b>Sample workspace</b><span>Illustrative learner records. Your edits stay in this browser.</span></div><div><button type="button" onClick={onResetPreview}>Reset sample</button><button type="button" onClick={signOut}>Exit preview</button></div></aside>}
       {message && <Notice message={message} />}
       {workspaceError && <div className="notice-message error">Could not load your records. {workspaceError}</div>}
       {activeTab === 'overview' ? <>
-        <section className="dashboard-intro"><div><span className="date-chip">YOUR PRACTICE, YOUR PACE</span><h2>Good to see you, {firstName}.</h2><p>Your strongest next step starts with noticing what you’re learning.</p></div><div className="intro-mark" aria-hidden="true">V<span>✳</span></div></section>
+        <TimeGreeting displayName={profile.display_name ?? ''} activeGoal={goals[0]?.title} skillFocus={skills.find(skill => skill.id === motionPreferences.focusSkillIds[0])?.short_name} debates={debates} />
         {showClubSetup && <section className="club-setup-prompt"><div><span className="club-setup-icon">✳</span><div><b>Bring your debate community together</b><p>Create a club, invite mentors and students, and agree on shared assessment criteria.</p></div></div><button type="button" className="button secondary" onClick={onCreateClub}>Set up a club <span>↗</span></button></section>}
         <section className="metric-row" aria-label="Your activity summary">
           <article><span className="metric-icon violet">↗</span><div><small>Debates recorded</small><b>{loading ? '—' : debates.length}</b><span>{debates.length ? 'In your recent activity' : 'Ready when you are'}</span></div></article>
@@ -876,7 +933,7 @@ function StudentWorkspace(props: {
           <article className="surface feedback-history"><div className="surface-heading"><div><p className="eyebrow">CRITERIA-BASED ASSESSMENT</p><h2>Mentor grades with evidence</h2></div></div>{loading ? <div className="loading-line" /> : grades.length ? <div className="grade-list">{grades.slice(0, 6).map(grade => <article key={grade.id}><span className="grade-score">{grade.score}<small>/5</small></span><div><b>{grade.criterion_title}</b><p>{grade.evidence}</p><small>{new Date(grade.created_at).toLocaleDateString()}</small></div></article>)}</div> : <div className="empty-inline"><p>When your mentor assesses a shared club criterion, you’ll see the score and the observation that explains it here.</p></div>}</article>
         </section>
         <div className="learning-footnote"><span>ⓘ</span><p>Skill estimates are developmental aids, not validated grades. Your current view is based on {observations.length} saved observation{observations.length === 1 ? '' : 's'} and is never compared with another student.</p></div>
-      </> : activeTab === 'development' ? <section className="development-view"><div className="development-intro"><span className="date-chip">HOW YOUR ESTIMATE WORKS</span><h2>Evidence builds the picture.</h2><p>Every observation stays visible. A developing estimate uses recency, confidence and source; it is never a fixed label.</p></div><div className="model-explainer"><div><span>01</span><h3>Keep each observation</h3><p>Your self-reflection and mentor observations remain distinct records.</p></div><div><span>02</span><h3>Give context a voice</h3><p>Recent observations count more. Mentor and structured observations have a little more influence than self-ratings.</p></div><div><span>03</span><h3>Stay cautious with little evidence</h3><p>With few observations, estimates move gently toward the middle and show a limited-evidence label.</p></div></div><div className="model-disclaimer">How to read this estimate · Its weighting helps organise reflection, but it is not a validated assessment. Use the visible evidence and discuss it with your mentor.</div><div className="surface development-table"><div className="surface-heading"><div><p className="eyebrow">10 DEBATE SKILLS</p><h2>Your evidence by skill</h2></div><button className="button primary" onClick={onAssess}>＋ Add observation</button></div>{loading ? <div className="skeleton-list"><i /><i /><i /></div> : estimates.length ? <div className="skill-list expanded">{estimates.map(({ skill, estimate }) => <SkillRow key={skill.id} skill={skill} estimate={estimate} expanded />)}</div> : <EmptySkills onAdd={onAssess} />}</div></section> : activeTab === 'motions' ? <MotionLibrary motions={motions} skills={skills} recommendation={motionRecommendation} loading={loading} preferences={motionPreferences} onPreferencesChange={onMotionPreferencesChange} onSelect={onAddDebate} /> : activeTab === 'paper' ? <PaperBuilder skills={skills} accessToken={accessToken} preview={preview} /> : activeTab === 'coach' ? <CoachWorkspace displayName={firstName} motions={motions} skills={skills} goals={goals} debates={debates} reflections={reflections} observations={observations} preferences={motionPreferences} recommendation={motionRecommendation} accessToken={accessToken} coachPersonaId={coachPersonaId} onPersonaChange={onPersonaChange} onFormatPreferenceChange={onFormatPreferenceChange} formatPreference={formatPreference} /> : activeTab === 'portfolio' ? <PortfolioView displayName={profile.display_name ?? firstName} userId={profile.id} createdAt={new Date().toISOString()} debates={debates} reflections={reflections} goals={goals} observations={observations} skills={skills} /> : activeTab === 'vault' ? <StudyVault displayName={profile.display_name ?? firstName} studentId={profile.id} notes={vaultNotes} onNotesChange={onVaultNotesChange} /> : <GoalList goals={goals} skills={skills} loading={loading} onAdd={onAddGoal} onComplete={onCompleteGoal} />}
+      </> : activeTab === 'development' ? <section className="development-view"><div className="development-intro"><span className="date-chip">HOW YOUR ESTIMATE WORKS</span><h2>Evidence builds the picture.</h2><p>Every observation stays visible. A developing estimate uses recency, confidence and source; it is never a fixed label.</p></div><div className="model-explainer"><div><span>01</span><h3>Keep each observation</h3><p>Your self-reflection and mentor observations remain distinct records.</p></div><div><span>02</span><h3>Give context a voice</h3><p>Recent observations count more. Mentor and structured observations have a little more influence than self-ratings.</p></div><div><span>03</span><h3>Stay cautious with little evidence</h3><p>With few observations, estimates move gently toward the middle and show a limited-evidence label.</p></div></div><div className="model-disclaimer">How to read this estimate · Its weighting helps organise reflection, but it is not a validated assessment. Use the visible evidence and discuss it with your mentor.</div><div className="surface development-table"><div className="surface-heading"><div><p className="eyebrow">10 DEBATE SKILLS</p><h2>Your evidence by skill</h2></div><button className="button primary" onClick={onAssess}>＋ Add observation</button></div>{loading ? <div className="skeleton-list"><i /><i /><i /></div> : estimates.length ? <div className="skill-list expanded">{estimates.map(({ skill, estimate }) => <SkillRow key={skill.id} skill={skill} estimate={estimate} expanded />)}</div> : <EmptySkills onAdd={onAssess} />}</div></section> : activeTab === 'motions' ? <MotionLibrary motions={motions} skills={skills} recommendation={motionRecommendation} loading={loading} preferences={motionPreferences} onPreferencesChange={onMotionPreferencesChange} onSelect={onAddDebate} accessToken={accessToken} goals={goals} debates={debates} /> : activeTab === 'paper' ? <PaperBuilder skills={skills} accessToken={accessToken} preview={preview} /> : activeTab === 'boards' ? <BoardStudio preview={preview} /> : activeTab === 'flow' ? <FlowLab learnerId={profile.id} /> : activeTab === 'tests' ? <TestLab preview={preview} /> : activeTab === 'coach' ? <CoachWorkspace displayName={firstName} motions={motions} skills={skills} goals={goals} debates={debates} reflections={reflections} observations={observations} preferences={motionPreferences} recommendation={motionRecommendation} accessToken={accessToken} coachPersonaId={coachPersonaId} onPersonaChange={onPersonaChange} onFormatPreferenceChange={onFormatPreferenceChange} formatPreference={formatPreference} /> : activeTab === 'portfolio' ? <PortfolioView displayName={profile.display_name ?? firstName} userId={profile.id} createdAt={new Date().toISOString()} debates={debates} reflections={reflections} goals={goals} observations={observations} skills={skills} /> : activeTab === 'vault' ? <StudyVault displayName={profile.display_name ?? firstName} studentId={profile.id} notes={vaultNotes} onNotesChange={onVaultNotesChange} /> : <GoalList goals={goals} skills={skills} loading={loading} onAdd={onAddGoal} onComplete={onCompleteGoal} />}
       <footer className="workspace-footer"><span>VERDICT SUPPORT · PERSONAL DEVELOPMENT, NOT PUBLIC COMPARISON</span><span>Need help? Talk to your mentor.</span></footer>
     </main>{children}
   </div>;
@@ -954,7 +1011,7 @@ function GoalList({ goals, skills, loading, onAdd, onComplete }: { goals: Goal[]
   return <section className="development-view"><div className="development-intro"><span className="date-chip">AIM FOR ONE PRACTICEABLE CHANGE</span><h2>Goals that belong to you.</h2><p>A useful development goal names an action, connects it to a skill and gives you something to notice next time.</p></div><div className="surface goal-list-surface"><div className="surface-heading"><div><p className="eyebrow">YOUR ACTIVE GOALS</p><h2>Small steps, noticed over time</h2></div><button className="button primary" onClick={onAdd}>＋ Add a goal</button></div>{loading ? <div className="skeleton-list"><i /><i /></div> : goals.length ? <div className="goal-list">{goals.map(goal => <article className="goal-list-item" key={goal.id}><span className="goal-check">◎</span><div><h3>{goal.title}</h3>{goal.skill_id && <span className="goal-skill">{skills.find(skill => skill.id === goal.skill_id)?.name ?? 'Skill focus'}</span>}{goal.reason && <p>{goal.reason}</p>}</div><button className="complete-goal" onClick={() => onComplete(goal.id)}>Mark complete <span>✓</span></button></article>)}</div> : <div className="empty-skills"><span className="empty-signal">◎</span><div><b>No active goals yet.</b><p>Choose one thing you would like to practise. You can update or complete it as you learn.</p><button className="quiet-link" onClick={onAdd}>Create your first goal <span>↗</span></button></div></div>}</div></section>;
 }
 
-function MotionLibrary({ motions, skills, recommendation, loading, preferences, onPreferencesChange, onSelect }: { motions: MotionWithSkills[]; skills: Skill[]; recommendation: ReturnType<typeof recommendMotion>; loading: boolean; preferences: MotionPreferences; onPreferencesChange: (preferences: MotionPreferences) => void; onSelect: (wording?: string) => void }) {
+function MotionLibrary({ motions, skills, recommendation, loading, preferences, onPreferencesChange, onSelect, accessToken, goals, debates }: { motions: MotionWithSkills[]; skills: Skill[]; recommendation: ReturnType<typeof recommendMotion>; loading: boolean; preferences: MotionPreferences; onPreferencesChange: (preferences: MotionPreferences) => void; onSelect: (wording?: string) => void; accessToken?: string; goals: Goal[]; debates: Debate[] }) {
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('all');
   const [format, setFormat] = useState('all');
@@ -971,6 +1028,7 @@ function MotionLibrary({ motions, skills, recommendation, loading, preferences, 
       <div className="recommendation-banner"><div><span className="eyebrow">{recommendation.revisitingAll ? 'A FAMILIAR MOTION FOR DELIBERATE PRACTICE' : `BEST FIT FROM ${recommendation.evaluatedCount} UNSEEN MOTIONS`}</span><span className={`challenge-fit ${recommendation.challengeFit.replaceAll(' ', '-')}`}>{recommendation.challengeFit}</span><h3>{recommendation.motion.wording}</h3><p>{recommendation.rationale}</p></div><button className="button primary" onClick={() => onSelect(recommendation.motion.wording)}>Use this motion <span>↗</span></button></div>
       {recommendation.alternatives.length > 0 && <div className="recommendation-alternatives" aria-label="Alternative recommended motions"><p className="eyebrow">OTHER STRONG FITS</p><div>{recommendation.alternatives.map((option) => <article className="recommendation-option" key={option.motion.id}><div className="recommendation-option-tags"><span>{option.motion.category}</span><span className={`challenge-fit ${option.challengeFit.replaceAll(' ', '-')}`}>{option.challengeFit}</span></div><h3>{option.motion.wording}</h3><p>{option.rationale}</p><button className="quiet-link" onClick={() => onSelect(option.motion.wording)}>Use this motion <span>↗</span></button></article>)}</div></div>}
     </>}
+    <MotionGenerator preferences={preferences} skills={skills} goals={goals} debates={debates} accessToken={accessToken} onUseMotion={wording => onSelect(wording)} />
     <section className="motion-preferences surface" aria-labelledby="motionPreferencesTitle"><div className="motion-preferences-heading"><div><p className="eyebrow">YOUR PRACTICE PROFILE</p><h3 id="motionPreferencesTitle">What would make a good next round?</h3><p>These settings are saved for your account in this browser. You can change them whenever you like.</p></div></div>
       <div className="motion-profile-controls">
         <label className="filter-control"><span>Preferred format</span><select value={preferences.format} onChange={event => onPreferencesChange({ ...preferences, format: event.target.value })}><option value="">Any format</option>{formats.map(item => <option key={item}>{item}</option>)}</select></label>

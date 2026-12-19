@@ -43,16 +43,107 @@
   }
 }
 
+/* Motion generator interactions */
+.motion-generator-badge,
+.generated-motion-card,
+.motion-generator-ideas button,
+.board-list-item,
+.board-node {
+  transition:
+    transform var(--vs-duration-base) var(--vs-ease-standard),
+    box-shadow var(--vs-duration-base) var(--vs-ease-standard),
+    border-color var(--vs-duration-base) var(--vs-ease-standard),
+    background-color var(--vs-duration-base) var(--vs-ease-standard),
+    color var(--vs-duration-base) var(--vs-ease-standard);
+}
+
+@media (hover: hover) {
+  .generated-motion-card:hover {
+    transform: translateY(-2px);
+    border-color: color-mix(in srgb, var(--brand) 32%, var(--line));
+    box-shadow: var(--vs-shadow-md);
+  }
+
+  .motion-generator-ideas button:hover {
+    transform: translateY(-1px);
+    border-style: solid;
+    border-color: var(--brand);
+    color: var(--brand-strong);
+  }
+
+  .board-list-item:not(.selected):hover,
+  .board-node:hover {
+    border-color: color-mix(in srgb, var(--brand) 35%, var(--line));
+    box-shadow: var(--vs-shadow-sm);
+  }
+}
+
+.board-list-item:focus-visible,
+.board-node-bar:focus-visible {
+  outline: 2px solid var(--vs-color-focus);
+  outline-offset: 2px;
+}
+
+/* Flow lab interactions */
+.flow-add,
+.flow-card-actions button,
+.test-list-item {
+  transition:
+    border-color var(--vs-duration-base) var(--vs-ease-standard),
+    background-color var(--vs-duration-base) var(--vs-ease-standard),
+    color var(--vs-duration-base) var(--vs-ease-standard);
+}
+
+@media (hover: hover) {
+  .flow-add:hover {
+    border-color: var(--brand);
+    color: var(--brand-strong);
+  }
+
+  .flow-card-actions button:hover {
+    border-color: var(--vs-color-danger-text);
+    color: var(--vs-color-danger-text);
+  }
+
+  .test-list-item:not(.selected):hover {
+    border-color: color-mix(in srgb, var(--brand) 35%, var(--line));
+  }
+}
+
+.motion-generator-loading i {
+  animation: motion-generator-pulse 0.9s var(--vs-ease-standard) infinite alternate;
+}
+
+@keyframes motion-generator-pulse {
+  from {
+    opacity: 0.35;
+    transform: scale(0.8);
+  }
+
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .metric-card,
   .crypto-status,
   .crypto-status::before,
-  .status-badge {
+  .status-badge,
+  .motion-generator-badge,
+  .generated-motion-card,
+  .motion-generator-ideas button,
+  .motion-generator-loading i,
+  .board-list-item,
+  .board-node {
     animation: none;
     transition: none;
   }
 
-  .metric-card:hover {
+  .metric-card:hover,
+  .generated-motion-card:hover,
+  .motion-generator-ideas button:hover {
     transform: none;
   }
 }

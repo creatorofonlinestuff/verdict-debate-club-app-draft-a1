@@ -88,6 +88,8 @@ export function PaperBuilder({ skills, accessToken, preview }: { skills: Skill[]
   const [questionCount, setQuestionCount] = useState(5);
   const [schemeType, setSchemeType] = useState<GradingSchemeType>('rubric');
   const [customInstructions, setCustomInstructions] = useState('');
+  const [boardId, setBoardId] = useState('');
+  const [boardOptions, setBoardOptions] = useState<{ id: string; name: string; version: string; isExperimental: boolean }[]>([]);
   const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>([]);
   const [stimuli, setStimuli] = useState<StimulusInput[]>([]);
   const [pasteText, setPasteText] = useState('');
@@ -108,6 +110,15 @@ export function PaperBuilder({ skills, accessToken, preview }: { skills: Skill[]
       .catch(() => undefined);
     return () => { alive = false; };
   }, [preview, accessToken]);
+
+  useEffect(() => {
+    if (preview) return;
+    let alive = true;
+    localApi<{ boards: { id: string; name: string; version: string; isExperimental: boolean }[] }>('/api/boards')
+      .then(result => { if (alive) setBoardOptions(result.boards ?? []); })
+      .catch(() => undefined);
+    return () => { alive = false; };
+  }, [preview]);
 
   function updateStimulus(id: string, patch: Partial<StimulusInput>) {
     setStimuli(current => current.map(item => item.id === id ? { ...item, ...patch } : item));
@@ -183,6 +194,7 @@ export function PaperBuilder({ skills, accessToken, preview }: { skills: Skill[]
           questionCount, gradingSchemeType: schemeType,
           skills: selectedSkills.map(skill => skill.name),
           customInstructions: customInstructions.trim() || undefined,
+          boardId: boardId || undefined,
           stimuli,
         },
       });
@@ -212,7 +224,7 @@ export function PaperBuilder({ skills, accessToken, preview }: { skills: Skill[]
     try {
       const result = await localApi<{ grading: GradingResult }>('/api/paper/grade', {
         method: 'POST', headers,
-        body: { paper: { title: paper.title, questions, gradingScheme: paper.gradingScheme }, answer },
+        body: { paper: { title: paper.title, questions, gradingScheme: paper.gradingScheme }, answer, boardId: boardId || undefined },
       });
       setGrading(result.grading);
       setNotice({ type: 'success', text: 'Practice grading is ready below — evidence quotes come from your answer.' });
@@ -245,6 +257,7 @@ export function PaperBuilder({ skills, accessToken, preview }: { skills: Skill[]
           <label className="field">Questions<select value={questionCount} onChange={event => setQuestionCount(Number(event.target.value))}>{[3, 4, 5, 6, 8, 10].map(count => <option key={count} value={count}>{count} questions</option>)}</select></label>
           <label className="field">Grading scheme<select value={schemeType} onChange={event => setSchemeType(event.target.value as GradingSchemeType)}><option value="rubric">Rubric criteria</option><option value="marks">Marks only</option><option value="levels">Levels</option></select></label>
         </div>
+        {boardOptions.length > 0 && <label className="field">Curriculum board <span className="muted-inline">optional</span><select value={boardId} onChange={event => setBoardId(event.target.value)}><option value="">No board alignment</option>{boardOptions.map(board => <option key={board.id} value={board.id}>{board.name} v{board.version}{board.isExperimental ? ' · experimental' : ''}</option>)}</select></label>}
         <p className="interest-label">Skills to weave in</p>
         <div className="interest-options" role="group" aria-label="Skills to include in generated questions">
           {skills.map(skill => {
@@ -254,7 +267,7 @@ export function PaperBuilder({ skills, accessToken, preview }: { skills: Skill[]
         </div>
         <label className="field">Custom instructions <span className="muted-inline">optional</span><textarea rows={3} maxLength={1000} value={customInstructions} onChange={event => setCustomInstructions(event.target.value)} placeholder="For example: include one question that must use the video, and one weighing question at the end." /></label>
         <button className="button primary full" type="submit" disabled={busy === 'generate'}>{busy === 'generate' ? 'Writing your paper…' : preview ? 'Preview-generate paper' : 'Generate paper with AI'}<span aria-hidden="true">↗</span></button>
-        <p className="coach-privacy"><span>⌑</span> Your settings and stimuli are sent to Google Gemini to write the paper. The AI cannot watch videos or see images — it works from links, captions, alt text and any transcript you paste.</p>
+        <p className="coach-privacy"><span>⌑</span> Your settings and stimuli are sent to the configured AI service to write the paper. The AI cannot watch videos or see images — it works from links, captions, alt text and any transcript you paste.</p>
       </form>
 
       <section className="surface paper-stimuli" aria-labelledby="stimuliHeading">

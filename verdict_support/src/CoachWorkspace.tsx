@@ -66,6 +66,7 @@ export function CoachWorkspace({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [coachReady, setCoachReady] = useState<boolean | null>(null);
+  const [coachProviders, setCoachProviders] = useState<string[]>([]);
   const [offlineMode, setOfflineMode] = useState(false);
   const [feeling, setFeeling] = useState<string | null>(null);
   const [diagnosticPatterns, setDiagnosticPatterns] = useState<DiagnosticPattern[]>([]);
@@ -82,8 +83,8 @@ export function CoachWorkspace({
 
   useEffect(() => {
     let alive = true;
-    localApi<{ available: boolean; offline: boolean }>('/api/coach/status')
-      .then(result => { if (alive) { setCoachReady(result.available); setOfflineMode(result.offline); } })
+    localApi<{ available: boolean; offline: boolean; providers?: string[] }>('/api/coach/status')
+      .then(result => { if (alive) { setCoachReady(result.available); setOfflineMode(result.offline); setCoachProviders(result.providers ?? []); } })
       .catch(() => { if (alive) { setCoachReady(false); setOfflineMode(true); } });
     return () => { alive = false; };
   }, []);
@@ -281,7 +282,7 @@ export function CoachWorkspace({
           <VoiceTextarea id="coach-message" label="Your thought, argument or question" value={message} onChange={setMessage} rows={3} maxLength={4000} required minLength={2} placeholder="Tell your coach what you are thinking. You can speak or type…" hint="Optional speech-to-text uses your browser. Only the text you submit goes to the coach." />
           <div className="coach-composer-bottom"><span>{message.length}/4000 · Your draft stays in this page</span><button className="button primary" type="submit" disabled={busy}>{busy ? 'Coaching…' : 'Ask your coach'}<span aria-hidden="true">↗</span></button></div>
         </form>
-        <p className="coach-privacy"><span>⌑</span> {offlineMode ? 'Your conversation stays on this device. Nothing is sent to an external AI service.' : `Your conversation is sent to Google Gemini. ${persona.name} shapes how your coach responds.`} Speech is transcribed by your browser; the coach reviews text, not audio.</p>
+        <p className="coach-privacy"><span>⌑</span> {offlineMode ? 'Your conversation stays on this device. Nothing is sent to an external AI service.' : `Your conversation is sent to your configured AI service${coachProviders.length ? ` (${coachProviders.join(', ')})` : ''}. ${persona.name} shapes how your coach responds.`} Speech is transcribed by your browser; the coach reviews text, not audio.</p>
       </section>
     </div>
   </section>;

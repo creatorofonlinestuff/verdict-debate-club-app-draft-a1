@@ -2,4 +2,8 @@
 node_modules/
 .local-data/
 dist/
+.vercel/
 .DS_Store
+
+.vercel
+.env*

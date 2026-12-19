@@ -1,0 +1,96 @@
+/* Time-aware greeting embedded in the workspace intro. Works on the dark
+   intro panel from the legacy stylesheet, so text colours stay light. */
+.time-greeting {
+  position: relative;
+  isolation: isolate;
+}
+
+.time-greeting h2 {
+  max-width: 24ch;
+}
+
+.time-greeting .greeting-headline {
+  max-width: 56ch;
+  margin: var(--vs-space-1) 0 0;
+  color: color-mix(in srgb, #fff 82%, var(--accent));
+  font-family: var(--vs-font-display);
+  font-size: var(--vs-text-md);
+  line-height: var(--vs-leading-snug);
+}
+
+.time-greeting .greeting-detail {
+  margin-top: var(--vs-space-2);
+}
+
+.time-greeting .greeting-prompt {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--vs-space-2);
+  margin-top: var(--vs-space-3);
+  padding: 0.5em 0.8em;
+  border: 1px solid rgb(255 255 255 / 18%);
+  border-radius: var(--vs-radius-pill);
+  background: rgb(255 255 255 / 8%);
+  color: #f7f0e9;
+  font-size: var(--vs-text-xs);
+  line-height: var(--vs-leading-snug);
+}
+
+.time-greeting .greeting-prompt > span {
+  color: var(--accent);
+}
+
+.time-greeting .greeting-clock {
+  position: absolute;
+  top: var(--vs-space-4);
+  right: var(--vs-space-4);
+  z-index: 1;
+  color: color-mix(in srgb, #fff 70%, var(--accent));
+  font-family: var(--vs-font-mono);
+  font-size: var(--vs-text-xs);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.06em;
+}
+
+.time-greeting .date-chip {
+  text-transform: uppercase;
+}
+
+/* A quiet time-of-day accent along the bottom edge. */
+.time-greeting[data-daypart="morning"] { box-shadow: inset 0 -3px color-mix(in srgb, #e9c46a 55%, transparent); }
+.time-greeting[data-daypart="early-morning"] { box-shadow: inset 0 -3px color-mix(in srgb, #e9c46a 35%, transparent); }
+.time-greeting[data-daypart="midday"],
+.time-greeting[data-daypart="afternoon"] { box-shadow: inset 0 -3px color-mix(in srgb, var(--accent) 55%, transparent); }
+.time-greeting[data-daypart="evening"] { box-shadow: inset 0 -3px color-mix(in srgb, var(--accent) 35%, transparent); }
+.time-greeting[data-daypart="night"],
+.time-greeting[data-daypart="late-night"] { box-shadow: inset 0 -3px rgb(255 255 255 / 14%); }
+
+.time-greeting .intro-mark {
+  transition: transform var(--vs-duration-slow) var(--vs-ease-standard);
+}
+
+@media (hover: hover) {
+  .time-greeting:hover .intro-mark {
+    transform: rotate(3deg);
+  }
+}
+
+@media (max-width: 560px) {
+  .time-greeting .greeting-clock {
+    display: none;
+  }
+
+  .time-greeting .greeting-prompt {
+    border-radius: var(--vs-radius-md);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .time-greeting .intro-mark {
+    transition: none;
+  }
+
+  .time-greeting:hover .intro-mark {
+    transform: rotate(-5deg);
+  }
+}

@@ -1,0 +1,394 @@
+/* Motion generator layer: the personalised prompt builder inside the motion
+   library. Token-driven like the other modern layers; the legacy motion
+   styles in styles.css stay authoritative for the existing cards, controls
+   and recommendation banner. */
+.motion-generator {
+  position: relative;
+  container-type: inline-size;
+  overflow: hidden;
+  margin: 0 0 var(--vs-space-5);
+  padding: var(--vs-space-5);
+  border: 1px solid var(--line);
+  border-radius: var(--vs-radius-xl);
+  background:
+    radial-gradient(120% 140% at 100% 0%, color-mix(in srgb, var(--accent-soft) 40%, transparent), transparent 58%),
+    var(--surface);
+  box-shadow: var(--vs-shadow-sm);
+}
+
+.motion-generator::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 3px;
+  background: linear-gradient(90deg, var(--brand), var(--accent));
+  opacity: 0.7;
+}
+
+.motion-generator-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--vs-space-3);
+}
+
+.motion-generator-head > div {
+  flex: 1 1 18rem;
+  min-width: 0;
+}
+
+.motion-generator-head .eyebrow {
+  margin: 0 0 var(--vs-space-1);
+  color: var(--brand-strong);
+}
+
+.motion-generator-head h2 {
+  margin: 0 0 var(--vs-space-2);
+  color: var(--ink);
+  font-family: var(--vs-font-display);
+  font-size: var(--vs-text-lg);
+  letter-spacing: -0.01em;
+  line-height: var(--vs-leading-tight);
+}
+
+.motion-generator-head p:not(.eyebrow) {
+  max-width: 62ch;
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--vs-text-sm);
+  line-height: var(--vs-leading-normal);
+}
+
+.motion-generator-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  padding: 0.4em 0.75em;
+  border: 1px solid color-mix(in srgb, var(--brand) 30%, transparent);
+  border-radius: var(--vs-radius-pill);
+  background: color-mix(in srgb, var(--surface-soft) 70%, var(--surface));
+  color: var(--brand-strong);
+  font-size: var(--vs-text-2xs);
+  font-weight: var(--vs-weight-black);
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+}
+
+.motion-generator-badge::before {
+  content: "";
+  width: 0.45em;
+  height: 0.45em;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 16%, transparent);
+}
+
+.motion-generator-badge.offline {
+  border-color: color-mix(in srgb, var(--vs-color-warning-text) 30%, transparent);
+  background: var(--vs-color-warning-surface);
+  color: var(--vs-color-warning-text);
+}
+
+.motion-generator-form {
+  display: grid;
+  gap: var(--vs-space-3);
+  margin-top: var(--vs-space-4);
+}
+
+.motion-generator-seed {
+  display: grid;
+  gap: var(--vs-space-2);
+  min-width: 0;
+}
+
+.motion-generator-seed > span {
+  color: var(--ink);
+  font-size: var(--vs-text-2xs);
+  font-weight: var(--vs-weight-black);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.motion-generator-seed small {
+  color: var(--muted);
+  font-weight: var(--vs-weight-regular);
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.motion-generator-seed input {
+  width: 100%;
+  min-width: 0;
+  min-height: 2.7rem;
+  padding: 0 var(--vs-space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--vs-radius-sm);
+  background: var(--field);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--vs-text-sm);
+}
+
+.motion-generator-seed input::placeholder {
+  color: color-mix(in srgb, var(--muted) 75%, transparent);
+}
+
+.motion-generator-seed input:focus-visible {
+  border-color: var(--brand);
+  outline: 2px solid var(--vs-color-focus);
+  outline-offset: 2px;
+}
+
+.motion-generator-form .button {
+  justify-content: center;
+  min-height: 2.7rem;
+  white-space: nowrap;
+}
+
+.motion-generator-ideas {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--vs-space-2);
+  margin-top: var(--vs-space-3);
+}
+
+.motion-generator-ideas button {
+  padding: 0.45em 0.8em;
+  border: 1px dashed color-mix(in srgb, var(--line) 80%, var(--brand));
+  border-radius: var(--vs-radius-pill);
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--vs-text-xs);
+  cursor: pointer;
+}
+
+.motion-generator-ideas button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.motion-generator-error {
+  margin-top: var(--vs-space-3);
+  padding: var(--vs-space-3) var(--vs-space-4);
+  border: 1px solid color-mix(in srgb, var(--vs-color-danger-text) 30%, var(--line));
+  border-radius: var(--vs-radius-md);
+  background: var(--error-bg);
+  color: var(--ink);
+  font-size: var(--vs-text-xs);
+  line-height: var(--vs-leading-snug);
+}
+
+.motion-generator-loading {
+  display: flex;
+  align-items: center;
+  gap: var(--vs-space-1);
+  margin-top: var(--vs-space-3);
+  color: var(--muted);
+  font-size: var(--vs-text-xs);
+}
+
+.motion-generator-loading i {
+  width: 0.35rem;
+  height: 0.35rem;
+  border-radius: 50%;
+  background: var(--brand);
+}
+
+.motion-generator-loading i:nth-child(2) {
+  animation-delay: 0.16s;
+}
+
+.motion-generator-loading i:nth-child(3) {
+  animation-delay: 0.32s;
+}
+
+.motion-generator-loading span {
+  margin-left: var(--vs-space-2);
+}
+
+.generated-motion-grid {
+  display: grid;
+  gap: var(--vs-space-3);
+  margin-top: var(--vs-space-4);
+}
+
+.generated-motion-card {
+  display: grid;
+  align-content: start;
+  gap: var(--vs-space-3);
+  min-width: 0;
+  padding: var(--vs-space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--vs-radius-lg);
+  background: color-mix(in srgb, var(--surface-raised) 65%, var(--surface));
+  box-shadow: var(--vs-shadow-sm);
+}
+
+.generated-motion-card > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--vs-space-2);
+}
+
+.generated-motion-category,
+.generated-motion-challenge {
+  font-size: var(--vs-text-2xs);
+  font-weight: var(--vs-weight-black);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.generated-motion-category {
+  color: var(--brand-strong);
+}
+
+.generated-motion-challenge {
+  margin-left: auto;
+  padding: 0.3em 0.6em;
+  border-radius: var(--vs-radius-pill);
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface));
+  color: var(--ink);
+}
+
+.generated-motion-card h3 {
+  margin: 0;
+  color: var(--ink);
+  font-family: var(--vs-font-display);
+  font-size: var(--vs-text-md);
+  line-height: var(--vs-leading-snug);
+}
+
+.generated-motion-card > p {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--vs-text-xs);
+  line-height: var(--vs-leading-normal);
+}
+
+.motion-factor-meters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 7.5rem), 1fr));
+  gap: var(--vs-space-2) var(--vs-space-3);
+}
+
+.motion-factor-meter {
+  display: grid;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.motion-factor-meter > span {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--vs-space-1);
+  color: var(--muted);
+  font-size: var(--vs-text-2xs);
+  font-weight: var(--vs-weight-black);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.motion-factor-meter b {
+  color: var(--brand-strong);
+  font-weight: var(--vs-weight-bold);
+  letter-spacing: 0;
+}
+
+.motion-factor-meter > div {
+  display: flex;
+  gap: 3px;
+}
+
+.motion-factor-meter i {
+  flex: 1;
+  height: 4px;
+  border-radius: var(--vs-radius-pill);
+  background: color-mix(in srgb, var(--line) 65%, transparent);
+}
+
+.motion-factor-meter i.filled {
+  background: linear-gradient(90deg, var(--brand), var(--accent));
+}
+
+.generated-motion-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--vs-space-2);
+  padding-top: var(--vs-space-3);
+  border-top: 1px solid var(--line);
+}
+
+.generated-motion-actions > span {
+  color: var(--muted);
+  font-size: var(--vs-text-2xs);
+  text-transform: capitalize;
+}
+
+.generated-motion-actions .quiet-link {
+  margin: 0;
+}
+
+.generated-motion-card .generated-motion-rationale {
+  margin: 0;
+  padding: var(--vs-space-2) var(--vs-space-3);
+  border-left: 3px solid color-mix(in srgb, var(--accent) 60%, var(--brand));
+  border-radius: 0 var(--vs-radius-sm) var(--vs-radius-sm) 0;
+  background: color-mix(in srgb, var(--surface-soft) 45%, transparent);
+  color: var(--muted);
+  font-size: var(--vs-text-xs);
+  line-height: var(--vs-leading-snug);
+}
+
+.motion-generator-note {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--vs-space-2);
+  margin: var(--vs-space-4) 0 0;
+  color: var(--muted);
+  font-size: var(--vs-text-2xs);
+  line-height: var(--vs-leading-snug);
+}
+
+.motion-generator-note > span {
+  color: var(--brand);
+}
+
+@container (min-width: 34rem) {
+  .motion-generator-form {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: end;
+  }
+}
+
+@container (min-width: 46rem) {
+  .generated-motion-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* Narrow-screen polish for the legacy motion library, whose multi-column
+   grids had no mobile fallback. */
+@media (max-width: 700px) {
+  .recommendation-alternatives > div {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 560px) {
+  .motion-preferences {
+    padding: var(--vs-space-4);
+  }
+
+  .motion-profile-controls {
+    grid-template-columns: 1fr;
+  }
+
+  .motion-generator {
+    padding: var(--vs-space-4);
+  }
+}

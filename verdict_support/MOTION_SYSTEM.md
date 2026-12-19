@@ -17,6 +17,17 @@ time and challenge level. The engine presents the best fit plus two alternatives
 and explains why each matches. Exact repeats are excluded while unseen prompts
 are available. Once all are used, the app offers deliberate revisits.
 
+The motion library also includes a personalised generator (`POST /api/motion/generate`
+in `server.mjs`, UI in `src/components/MotionGenerator.tsx`). It combines the learner's
+selected topics, skill focus, active goals, recent practice, format, preparation time and
+challenge preference, plus an optional free-text idea, and returns up to three balanced
+practice motions with context, perspectives, skill links and six 1–5 planning factors.
+Model output is normalised and clamped on the server, and `src/lib/motion-generator.ts`
+re-validates it before the UI renders it. Without an AI provider, or for a visitor who is
+not signed in, a curated offline bank supplies the prompts instead. Generated motions are
+practice ideas, not verified facts or real competition records, and nothing is saved
+automatically.
+
 The score weights and difficulty formula are product assumptions described in
 `ADAPTIVE_ALGORITHM.md`; they are not validated learning science. The app does
 not infer skill from AI conversation text or use motion difficulty to change an

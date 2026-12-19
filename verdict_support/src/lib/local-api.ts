@@ -4,6 +4,8 @@ export type LocalAccount = {
   display_name: string;
   role: 'student' | 'mentor' | 'club_admin';
   club_id: string | null;
+  status?: 'active' | 'restricted';
+  guest?: boolean;
 };
 
 export async function localApi<T>(path: string, options: { method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<T> {

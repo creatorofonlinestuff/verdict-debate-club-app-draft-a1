@@ -40,6 +40,14 @@ The student workspace includes six motion-specific drills: motion briefing, case
 
 The coach needs a server-side `GEMINI_API_KEY` in `.env`; `GEMINI_MODEL` is optional and defaults to `gemini-4-hydrogen`. Restart the server after changing either value. The key stays on the server and never enters the browser bundle. A coach conversation stays in page memory and is not saved by Verdict Support. Submitted text is sent to Google Gemini with interaction storage disabled. The speech button uses browser speech-to-text; the coach receives the resulting text, not audio, and does not assess vocal delivery.
 
+The motion library's personalised generator uses the same server-side AI configuration: it turns your topic interests, skill focus, goals, recent practice and an optional idea into balanced practice motions. Generated prompts are not saved automatically, and a curated offline set is used when no AI provider is configured.
+
+When several AI providers are configured, `python/model_fit.py` ranks them per task (coaching, motion generation, paper writing and grading, palettes) and the server tries the best fit first, falling back to the next provider on failure. The profiles are an explainable heuristic, not benchmark results; if Python is unavailable the server keeps its default order. `PYTHON_BIN` selects the interpreter.
+
+## Guest access and anti-abuse
+
+In local mode, visitors can continue as a guest without an email. The guest ID persists through an HttpOnly session cookie plus credentials kept in this browser, and can later be linked to a real email account from the workspace banner, keeping all saved work. Guest creation is scored against one-way hashed IP and device signals (raw values are never stored): a device is capped at `GUEST_ACCOUNT_CAP` guest accounts (default 3, range 2-5), shared school/library networks are allowed extra devices, and over-cap accounts are created restricted with every saved record preserved. A restricted learner sees an appeal screen; an AI reviewer (or a conservative local fallback when AI is unavailable) returns a structured decision, with at most two appeals per day, and an approval restores access and records a pass for that network. Set `ABUSE_HASH_SALT` in production so signal hashes stay stable across deploys.
+
 Local email accounts can use the coach. If Supabase is configured later, cloud student accounts can also use it; the server checks their Supabase session and student role before handling a coach request.
 
 ## Implemented in this build
@@ -49,7 +57,7 @@ Local email accounts can use the coach. If Supabase is configured later, cloud s
 - One-time role invitations, club membership, custom club criteria and mentor-to-student assignments.
 - Persistent student debate records, reflections, goals and self-observations.
 - Mentor feedback and criteria-based grades with evidence.
-- Adaptive skill estimates and a 38-prompt, searchable motion library. Recommendations use skill-specific evidence, active goals, recent practice, learner-selected interests and formats, preparation time and challenge level; the library displays two alternatives and explains the ranking signals.
+- Adaptive skill estimates and a 38-prompt, searchable motion library. Recommendations use skill-specific evidence, active goals, recent practice, learner-selected interests and formats, preparation time and challenge level; the library displays two alternatives, explains the ranking signals, and includes a personalised AI motion generator with an offline fallback.
 - Server-backed AI debate coaching with six practice modes, personalized workspace context, speech-to-text entry and no conversation persistence in Verdict Support.
 - Five stored, low-glare colour themes and optional browser speech input on reflection and feedback fields.
 - Supabase Auth and OAuth paths when a Supabase project is configured. Apply the motion expansion migration to use the same catalogue in Supabase mode.

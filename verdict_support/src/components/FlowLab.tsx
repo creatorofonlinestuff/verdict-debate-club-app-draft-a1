@@ -1,0 +1,172 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { VoiceTextarea } from '../ComfortTools';
+import {
+  FLOW_CARD_KINDS, FLOW_STATUSES, createFlowCard, deliveryMetrics, detectFallacies, flowColumns, summarizeFlow,
+  type FlowCard, type FlowCardKind, type FlowCardStatus,
+} from '../lib/flow';
+import { DEBATE_FORMATS, getFormatConfig } from '../lib/timers';
+
+const STORAGE_PREFIX = 'verdict-flow-lab:';
+const formatOptions = Object.values(DEBATE_FORMATS);
+
+const paceAdvice: Record<string, string> = {
+  'no speech': 'Add a transcript and the time you spoke to see your pace.',
+  slow: 'Under 100 wpm: link your points so the argument keeps moving.',
+  steady: 'A comfortable pace. Use pauses at each signpost for emphasis.',
+  quick: 'Above 140 wpm: slow down on impacts - judges need a beat to weigh them.',
+  'very quick': 'Above 180 wpm: breathe and let each impact land before the next.',
+};
+
+export function FlowLab({ learnerId }: { learnerId: string }) {
+  const [formatId, setFormatId] = useState('wsdc');
+  const [cards, setCards] = useState<FlowCard[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [composer, setComposer] = useState({ segmentIndex: 0, kind: 'argument' as FlowCardKind, claim: '', warrant: '', impact: '', source: '' });
+  const [fallacyText, setFallacyText] = useState('');
+  const [transcript, setTranscript] = useState('');
+  const [duration, setDuration] = useState('120');
+  const claimRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setLoaded(false);
+    try {
+      const saved = localStorage.getItem(`${STORAGE_PREFIX}${learnerId}`);
+      const parsed = saved ? JSON.parse(saved) as { formatId?: string; cards?: unknown } : {};
+      setFormatId(typeof parsed.formatId === 'string' && DEBATE_FORMATS[parsed.formatId] ? parsed.formatId : 'wsdc');
+      setCards(Array.isArray(parsed.cards)
+        ? parsed.cards.filter((entry): entry is FlowCard => Boolean(entry) && typeof entry === 'object'
+          && typeof (entry as FlowCard).id === 'string' && typeof (entry as FlowCard).claim === 'string'
+          && Number.isFinite((entry as FlowCard).segmentIndex)).slice(0, 200)
+        : []);
+    } catch {
+      setCards([]);
+    }
+    setLoaded(true);
+  }, [learnerId]);
+
+  useEffect(() => {
+    if (!loaded) return;
+    try { localStorage.setItem(`${STORAGE_PREFIX}${learnerId}`, JSON.stringify({ formatId, cards })); } catch { /* storage full or blocked */ }
+  }, [learnerId, formatId, cards, loaded]);
+
+  const format = getFormatConfig(formatId);
+  const columns = useMemo(() => flowColumns(formatId), [formatId]);
+  const summary = useMemo(() => summarizeFlow(cards), [cards]);
+  const metrics = useMemo(() => deliveryMetrics(transcript, Number(duration) || 0), [transcript, duration]);
+  const flags = useMemo(() => detectFallacies(fallacyText), [fallacyText]);
+  const outline = useMemo(() => cards
+    .filter(card => card.kind === 'argument' || card.kind === 'extension')
+    .sort((a, b) => a.side.localeCompare(b.side) || a.segmentIndex - b.segmentIndex), [cards]);
+
+  function startCard(index: number) {
+    setComposer(current => ({ ...current, segmentIndex: index }));
+    claimRef.current?.focus();
+  }
+
+  function addCard() {
+    const column = columns[composer.segmentIndex] ?? columns[0];
+    const parsed = createFlowCard({ ...composer, segmentIndex: composer.segmentIndex, side: column?.side ?? 'neutral' });
+    if (!parsed) return;
+    setCards(current => [...current, parsed]);
+    setComposer(current => ({ ...current, claim: '', warrant: '', impact: '', source: '' }));
+  }
+
+  function updateStatus(id: string, status: FlowCardStatus) {
+    setCards(current => current.map(card => card.id === id ? { ...card, status } : card));
+  }
+
+  return <section className="flow-lab" aria-labelledby="flowLabHeading">
+    <div className="development-intro">
+      <span className="date-chip">FLOW · ARGUMENT MAP · DELIVERY</span>
+      <h2 id="flowLabHeading">Keep the whole round in view.</h2>
+      <p>Track arguments and rebuttals across every speech, map claims to warrants and impacts, then measure your delivery from a transcript. Everything here stays in this browser.</p>
+    </div>
+
+    <div className="flow-toolbar">
+      <label className="filter-control"><span>Format</span><select value={formatId} onChange={event => setFormatId(event.target.value)}>{formatOptions.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}</select></label>
+      <span className="result-count">{columns.length} speech columns · {Math.round(format.prepTimeSeconds / 60)} min prep</span>
+      {cards.length > 0 && <button type="button" className="quiet-link" onClick={() => { if (window.confirm('Clear this round’s flow? Cards are kept only in this browser, so this cannot be undone.')) setCards([]); }}>Clear round</button>}
+    </div>
+
+    <div className="flow-stats" aria-label="Flow summary">
+      <span><b>{summary.total}</b> cards</span>
+      <span><b>{summary.droppedPoints.length}</b> dropped</span>
+      <span><b>{Math.round(summary.answerRate * 100)}%</b> answered</span>
+      <span className={`flow-balance ${summary.clashBalance.leaning}`}>Clash: {summary.clashBalance.leaning}</span>
+    </div>
+
+    <div className="flow-board" role="region" aria-label="Flow board" tabIndex={0}>
+      {columns.map(column => {
+        const columnCards = cards.filter(card => card.segmentIndex === column.index);
+        return <section className={`flow-column ${column.side}`} key={column.index} aria-label={column.name}>
+          <header><span>{String(column.index + 1).padStart(2, '0')}</span><div><b>{column.short}</b><small>{column.side}</small></div><i>{columnCards.length}</i></header>
+          <p className="flow-column-name" title={column.description}>{column.name}</p>
+          <div className="flow-column-cards">
+            {columnCards.map(card => <article className={`flow-card ${card.kind} status-${card.status}`} key={card.id}>
+              <div className="flow-card-top"><span>{card.kind}</span><span className="flow-status">{card.status}</span></div>
+              <b>{card.claim}</b>
+              {card.warrant && <p><em>W</em>{card.warrant}</p>}
+              {card.impact && <p><em>I</em>{card.impact}</p>}
+              {card.source && <small>{card.source}</small>}
+              <div className="flow-card-actions">
+                <select value={card.status} onChange={event => updateStatus(card.id, event.target.value as FlowCardStatus)} aria-label={`Status for ${card.claim.slice(0, 30)}`}>
+                  {FLOW_STATUSES.map(status => <option key={status.id} value={status.id}>{status.label}</option>)}
+                </select>
+                <button type="button" onClick={() => setCards(current => current.filter(entry => entry.id !== card.id))} aria-label={`Delete card ${card.claim.slice(0, 30)}`}>×</button>
+              </div>
+            </article>)}
+            <button type="button" className="flow-add" onClick={() => startCard(column.index)}>＋ Add to this speech</button>
+          </div>
+        </section>;
+      })}
+    </div>
+
+    {outline.length > 0 && <details className="surface flow-outline">
+      <summary>Case outline · {outline.length} mapped point{outline.length === 1 ? '' : 's'} (claim → warrant → impact)</summary>
+      <ol>{outline.map((card, index) => <li key={card.id} className={card.side}>
+        <span>{card.side === 'proposition' ? 'P' : card.side === 'opposition' ? 'O' : 'N'}{index + 1}</span>
+        <div><b>{card.claim}</b>{card.warrant && <p><em>Because</em> {card.warrant}</p>}{card.impact && <p><em>Therefore</em> {card.impact}</p>}</div>
+      </li>)}</ol>
+    </details>}
+
+    <div className="flow-lab-grid">
+      <form className="surface flow-composer" onSubmit={event => { event.preventDefault(); addCard(); }}>
+        <div className="surface-heading"><div><p className="eyebrow">MAP A POINT</p><h2>Add to the flow</h2></div><span className="flow-composer-column">{columns[composer.segmentIndex]?.short}</span></div>
+        <div className="two-fields">
+          <label className="field">Speech<select value={composer.segmentIndex} onChange={event => setComposer({ ...composer, segmentIndex: Number(event.target.value) })}>{columns.map(column => <option key={column.index} value={column.index}>{column.name}</option>)}</select></label>
+          <label className="field">Type<select value={composer.kind} onChange={event => setComposer({ ...composer, kind: event.target.value as FlowCardKind })}>{FLOW_CARD_KINDS.map(kind => <option key={kind.id} value={kind.id}>{kind.label}</option>)}</select></label>
+        </div>
+        <label className="field">Claim<input ref={claimRef} value={composer.claim} onChange={event => setComposer({ ...composer, claim: event.target.value })} maxLength={400} placeholder="What is the point being made?" /></label>
+        <label className="field">Warrant <span className="muted-inline">why is it true?</span><input value={composer.warrant} onChange={event => setComposer({ ...composer, warrant: event.target.value })} maxLength={600} placeholder="The mechanism behind the claim" /></label>
+        <label className="field">Impact <span className="muted-inline">why does it matter?</span><input value={composer.impact} onChange={event => setComposer({ ...composer, impact: event.target.value })} maxLength={400} placeholder="Who is affected, and how much?" /></label>
+        <label className="field">Source or evidence <span className="muted-inline">optional</span><input value={composer.source} onChange={event => setComposer({ ...composer, source: event.target.value })} maxLength={200} placeholder="A source you can actually verify" /></label>
+        <button className="button primary full" disabled={composer.claim.trim().length < 3}>＋ Add to flow</button>
+      </form>
+
+      <section className="surface fallacy-review" aria-labelledby="fallacyHeading">
+        <div className="surface-heading"><div><p className="eyebrow">ARGUMENT HYGIENE</p><h2 id="fallacyHeading">Possible fallacies</h2><p>Paste an opposing speech or your own case. Flags are prompts to check, never verdicts - you may be quoting the other side.</p></div></div>
+        <textarea className="flow-textarea" rows={4} maxLength={6000} value={fallacyText} onChange={event => setFallacyText(event.target.value)} placeholder="Paste a passage to review…" aria-label="Passage to review for fallacies" />
+        {flags.length > 0 ? <div className="fallacy-list">{flags.map(flag => <article key={flag.id}><div><b>{flag.label}</b><p>{flag.hint}</p></div><small>{flag.evidence}</small></article>)}</div> : <p className="flow-muted">{fallacyText.trim() ? 'No common fallacy patterns spotted. That is not proof the reasoning is sound.' : 'Nothing to review yet.'}</p>}
+      </section>
+    </div>
+
+    <section className="surface delivery-lab" aria-labelledby="deliveryHeading">
+      <div className="surface-heading"><div><p className="eyebrow">DELIVERY ANALYTICS</p><h2 id="deliveryHeading">Pace, fillers and clarity</h2><p>Measured from your transcript and the time you spoke - never from audio. Speech-to-text only turns your voice into text.</p></div></div>
+      <div className="delivery-inputs">
+        <label className="field">Speaking time (seconds)<input type="number" min="1" max="3600" value={duration} onChange={event => setDuration(event.target.value)} /></label>
+        <div className={`delivery-pace ${metrics.pace.replaceAll(' ', '-')}`} aria-live="polite"><b>{metrics.wordsPerMinute}</b><span>words per minute · {metrics.pace}</span></div>
+      </div>
+      <VoiceTextarea id="delivery-transcript" label="Transcript" rows={4} value={transcript} onChange={setTranscript} maxLength={8000} placeholder="Paste your speech draft, or use the microphone to dictate it…" hint="Optional speech-to-text uses your browser. Nothing is uploaded." />
+      <p className="delivery-advice">{paceAdvice[metrics.pace]}</p>
+      <div className="delivery-chips">
+        <div><span className="eyebrow">FILLERS · {metrics.fillerTotal}{metrics.durationSeconds > 0 ? ` (${metrics.fillersPerMinute}/min)` : ''}</span>{metrics.fillers.length ? metrics.fillers.map(filler => <i key={filler.word}>{filler.word} <b>{filler.count}</b></i>) : <i className="empty">none spotted</i>}</div>
+        <div><span className="eyebrow">HEDGES</span>{metrics.hedges.length ? metrics.hedges.map(hedge => <i key={hedge.word}>{hedge.word} <b>{hedge.count}</b></i>) : <i className="empty">none spotted</i>}</div>
+      </div>
+      <ul className="delivery-facts">
+        <li><b>{metrics.words}</b> words in <b>{metrics.sentences}</b> sentences</li>
+        <li><b>{metrics.longestSentenceWords}</b> words in your longest sentence{metrics.longSentences > 0 ? ` · ${metrics.longSentences} over 30 words` : ''}</li>
+        {metrics.repeatedWords.length > 0 && <li>Repeated: {metrics.repeatedWords.map(entry => `${entry.word} ×${entry.count}`).join(', ')}</li>}
+      </ul>
+    </section>
+  </section>;
+}
