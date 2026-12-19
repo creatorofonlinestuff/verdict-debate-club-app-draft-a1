@@ -10,6 +10,7 @@ learner. GET returns engine health.
 """
 
 import json
+import math
 import re
 from collections import Counter
 from http.server import BaseHTTPRequestHandler
@@ -119,12 +120,105 @@ def argument_graph(text):
     }
 
 
+ATTACK_MARKERS = ["however", "but ", "although", "even if", "they argue", "that is wrong", "fails because", "counter", "respond", "yet "]
+
+
+def argument_framework(text):
+    """Build a Dung argumentation framework from a speech.
+
+    Each sentence is an argument; a sentence carrying attack language attacks
+    the most recent earlier argument. This is a transparent heuristic model of
+    'this responds to that', so dropped and surviving clashes can be computed
+    mathematically instead of guessed.
+    """
+    parts = sentences(text)[:40]
+    nodes = [{"id": f"a{index + 1}", "text": sentence[:200]} for index, sentence in enumerate(parts)]
+    attacks = []
+    for index, sentence in enumerate(parts):
+        if index == 0:
+            continue
+        if any(marker in sentence.lower() for marker in ATTACK_MARKERS):
+            attacks.append((nodes[index]["id"], nodes[index - 1]["id"]))
+    return nodes, attacks
+
+
+def grounded_extension(node_ids, attacks):
+    """Least fixed point of the characteristic function F(S).
+
+    F(S) = {a : every attacker of a is attacked by some argument in S}. The
+    grounded extension is the least fixed point, always unique, and makes
+    'survived', 'defeated' and 'undecided' mathematically determined.
+    """
+    ids = list(node_ids)
+    attack_set = set(attacks)
+    attackers = {node: set() for node in ids}
+    for source, target in attack_set:
+        if source in attackers and target in attackers:
+            attackers[target].add(source)
+    current = set()
+    while True:
+        defended = {
+            node for node in ids
+            if all(any((defender, attacker) in attack_set for defender in current) for attacker in attackers[node])
+        }
+        if defended == current:
+            grounded = defended
+            break
+        current = defended
+    defeated = {target for source, target in attack_set if source in grounded}
+    undecided = set(ids) - grounded - defeated
+    return {"grounded": sorted(grounded), "defeated": sorted(defeated), "undecided": sorted(undecided)}
+
+
+def clash_entropy(text, opposing_points):
+    """Information-theoretic engagement measures between this speech and the opposing case.
+
+    shannon  - H over the word distribution of the speech (how varied it is).
+    novelty  - share of words not present in the opposing case (new content).
+    engagement - share of the opponent's content words the speech takes up.
+    crossEntropy - H(opposing case || speech) over the shared vocabulary: how
+               surprised the opponent's word distribution is by this speech.
+               Lower means closer engagement; 0 when nothing is shared.
+    """
+    words = [word for word in WORD_RE.findall(str(text).lower()) if word not in STOPWORDS]
+    opposing_words = [word for word in WORD_RE.findall(" ".join(opposing_points).lower()) if word not in STOPWORDS]
+    if not words:
+        return {"tokens": 0, "shannon": 0.0, "novelty": 0.0, "engagement": 0.0, "crossEntropy": 0.0}
+    counts = Counter(words)
+    total = len(words)
+    shannon = -sum((count / total) * math.log2(count / total) for count in counts.values())
+    text_set = set(words)
+    opposing_set = set(opposing_words)
+    opposing_counts = Counter(opposing_words)
+    novelty = len([word for word in words if word not in opposing_set]) / total
+    shared = sorted(text_set & opposing_set)
+    engagement = (sum(opposing_counts[word] for word in shared) / len(opposing_words)) if opposing_words else 0.0
+    cross_entropy = 0.0
+    if shared:
+        shared_opposing = sum(opposing_counts[word] for word in shared)
+        shared_text = sum(counts[word] for word in shared)
+        cross_entropy = -sum(
+            (opposing_counts[word] / shared_opposing) * math.log2(counts[word] / shared_text)
+            for word in shared if opposing_counts[word] > 0 and counts[word] > 0
+        )
+    return {
+        "tokens": total,
+        "shannon": round(shannon, 3),
+        "novelty": round(novelty, 3),
+        "engagement": round(engagement, 3),
+        "crossEntropy": round(cross_entropy, 3),
+    }
+
+
 def analyze(payload):
     text = str(payload.get("text") or "")[:MAX_TEXT]
     motion = str(payload.get("motion") or "")[:300]
     opposing = [str(item)[:600] for item in (payload.get("opposing_points") or []) if str(item).strip()][:4]
     graph = argument_graph(text)
     clash = extract_clash_points(text, motion, opposing)
+    nodes, attacks = argument_framework(text)
+    extension = grounded_extension([node["id"] for node in nodes], attacks)
+    entropy = clash_entropy(text, opposing)
     weighing = min(1.0, len(term_hits(text, WEIGHING_TERMS)) / 4)
     mechanism = min(1.0, len(term_hits(text, MECHANISM_TERMS)) / 4)
     clash_ratio = min(1.0, len(clash) / 4)
@@ -135,6 +229,8 @@ def analyze(payload):
         "fallacies": analyze_fallacies(text),
         "clash_points": clash,
         "graph": graph,
+        "argumentation": {**extension, "arguments": len(nodes), "attacks": len(attacks)},
+        "entropy": entropy,
         "nuance_score": nuance,
     }
 

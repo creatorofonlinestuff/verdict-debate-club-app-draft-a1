@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { computeStandings, hasMet, parseBallotLines, powerPair, seedBracket, type TournamentTeam } from '../src/lib/tournament.ts';
+import { computeStandings, glickoUpdate, hasMet, newGlickoRating, parseBallotLines, perfectMatching, powerPair, seedBracket, type TournamentTeam } from '../src/lib/tournament.ts';
 
 const teams: TournamentTeam[] = [
   { id: 'alpha', name: 'Alpha' }, { id: 'beta', name: 'Beta' },
@@ -58,4 +58,33 @@ test('the bracket seeds 1 vs n and labels the final', () => {
   assert.deepEqual(bracket[0].matches, [{ a: 'a', b: 'd' }, { a: 'b', b: 'c' }]);
   assert.equal(bracket[1].label, 'Final');
   assert.equal(seedBracket(['a']).length, 0);
+});
+
+test('Glicko-2 moves ratings by result and shrinks uncertainty with evidence', () => {
+  const start = newGlickoRating();
+  const opponent = newGlickoRating();
+  const won = glickoUpdate(start, [{ opponent, score: 1 }]);
+  const lost = glickoUpdate(start, [{ opponent, score: 0 }]);
+  assert.ok(won.rating > 1500, `a win should raise the rating, got ${won.rating}`);
+  assert.ok(lost.rating < 1500, `a loss should lower the rating, got ${lost.rating}`);
+  assert.ok(won.deviation < start.deviation, 'deviation shrinks after a game');
+  assert.ok(won.volatility > 0 && won.volatility < 1);
+  const settled = { rating: 1600, deviation: 120, volatility: 0.06 };
+  const idle = glickoUpdate(settled, []);
+  assert.ok(idle.deviation >= settled.deviation, 'inactivity never shrinks uncertainty');
+  assert.equal(idle.rating, settled.rating, 'an idle period does not move the rating');
+  assert.ok(idle.deviation <= 350);
+});
+
+test('perfect matching avoids rematches and handles odd fields', () => {
+  const impossible = perfectMatching(['a', 'b', 'c', 'd'], [['a', 'b'], ['a', 'c'], ['a', 'd']]);
+  assert.equal(impossible.matches.length, 0, 'no perfect matching exists when one team has no legal opponent');
+  assert.equal(impossible.unmatched.length, 4);
+  const avoidable = perfectMatching(['a', 'b', 'c', 'd'], [['a', 'b']]);
+  assert.equal(avoidable.matches.length, 2);
+  assert.ok(!avoidable.matches.some(pair => pair.includes('a') && pair.includes('b')));
+  const odd = perfectMatching(['a', 'b', 'c', 'd', 'e']);
+  assert.equal(odd.matches.length, 2);
+  assert.equal(odd.unmatched.length, 1);
+  assert.deepEqual(perfectMatching(['a', 'b']) , { matches: [['a', 'b']], unmatched: [] });
 });

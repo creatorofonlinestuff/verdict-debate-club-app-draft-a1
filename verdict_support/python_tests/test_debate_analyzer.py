@@ -61,3 +61,37 @@ class AnalyzeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class ArgumentationTests(unittest.TestCase):
+    def test_a_defender_restores_an_attacked_argument(self):
+        nodes, attacks = analyzer.argument_framework(
+            "Clinics should be funded. However, costs would rise. But the cost is temporary."
+        )
+        self.assertEqual(len(nodes), 3)
+        self.assertEqual(attacks, [("a2", "a1"), ("a3", "a2")])
+        result = analyzer.grounded_extension([node["id"] for node in nodes], attacks)
+        self.assertEqual(result["grounded"], ["a1", "a3"])
+        self.assertEqual(result["defeated"], ["a2"])
+        self.assertEqual(result["undecided"], [])
+
+    def test_a_mutual_attack_stays_undecided(self):
+        result = analyzer.grounded_extension(["a1", "a2"], [("a1", "a2"), ("a2", "a1")])
+        self.assertEqual(result["grounded"], [])
+        self.assertEqual(result["undecided"], ["a1", "a2"])
+
+    def test_entropy_rewards_novel_content_and_measures_engagement(self):
+        engaged = analyzer.clash_entropy(
+            "Because costs rise for taxpayers, the funding is unfair to rural patients.",
+            ["Costs rise and taxpayers pay more."],
+        )
+        fresh = analyzer.clash_entropy(
+            "Mangrove restoration buffers storm surges while nurseries employ coastal fishers.",
+            ["Costs rise and taxpayers pay more."],
+        )
+        self.assertGreater(fresh["novelty"], engaged["novelty"])
+        self.assertGreater(engaged["engagement"], 0)
+        self.assertEqual(fresh["engagement"], 0)
+        self.assertGreater(engaged["crossEntropy"], 0)
+        self.assertEqual(fresh["crossEntropy"], 0)
+        self.assertGreater(fresh["shannon"], 0)
+        self.assertEqual(analyzer.clash_entropy("", [])["tokens"], 0)

@@ -73,8 +73,7 @@ export function powerPair(standings: TeamStanding[], options: { round?: number; 
   };
 }
 
-/** Parse pasted ballots: one line per judge, teams in rank order (comma, semicolon or > separated). */
-export function parseBallotLines(text: string): TournamentBallot[] {
+/** Parse pasted ballots: one line per judge, teams in rank order (comma, semicolon or > separated). */export function parseBallotLines(text: string): TournamentBallot[] {
   return String(text ?? '').split('\n')
     .map(line => line.split(/[,;|>]/).map(part => part.trim()).filter(Boolean))
     .filter(parts => parts.length >= 2)
@@ -102,4 +101,91 @@ export function seedBracket(teamIds: string[]): BracketRound[] {
     });
   }
   return rounds;
+}
+
+// ---- Glicko-2 Bayesian ratings ----------------------------------------------
+// Standard Glicko-2 (Glickman): each team carries a rating mu, a rating
+// deviation phi and volatility sigma. Updates shrink deviation as evidence
+// accumulates, so a lucky round moves an established team less than a new one.
+export type GlickoRating = { rating: number; deviation: number; volatility: number };
+
+const GLICKO_SCALE = 173.7178;
+
+export function glickoUpdate(player: GlickoRating, results: { opponent: GlickoRating; score: 0 | 0.5 | 1 }[], tau = 0.5): GlickoRating {
+  const round = (value: number, places: number) => Math.round(value * 10 ** places) / 10 ** places;
+  if (!results.length) return { ...player, deviation: round(Math.min(350, Math.sqrt(player.deviation ** 2 + player.volatility ** 2)), 2) };
+  const mu = (player.rating - 1500) / GLICKO_SCALE;
+  const phi = player.deviation / GLICKO_SCALE;
+  const sigma = player.volatility;
+  const g = (phiJ: number) => 1 / Math.sqrt(1 + (3 * phiJ * phiJ) / (Math.PI * Math.PI));
+  let varianceInverse = 0;
+  let improvementSum = 0;
+  for (const result of results) {
+    const muJ = (result.opponent.rating - 1500) / GLICKO_SCALE;
+    const gJ = g(result.opponent.deviation / GLICKO_SCALE);
+    const expectation = 1 / (1 + Math.exp(-gJ * (mu - muJ)));
+    varianceInverse += gJ * gJ * expectation * (1 - expectation);
+    improvementSum += gJ * (result.score - expectation);
+  }
+  const v = 1 / varianceInverse;
+  const delta = v * improvementSum;
+  const a = Math.log(sigma * sigma);
+  const f = (x: number) => (Math.exp(x) * (delta * delta - phi * phi - v - Math.exp(x))) / (2 * (phi * phi + v + Math.exp(x)) ** 2) - (x - a) / (tau * tau);
+  let A = a;
+  let B = delta * delta > phi * phi + v ? Math.log(delta * delta - phi * phi - v) : (() => { let k = 1; while (f(a - k * tau) < 0) k += 1; return a - k * tau; })();
+  let fA = f(A);
+  let fB = f(B);
+  while (Math.abs(B - A) > 0.000001) {
+    const C = A + ((A - B) * fA) / (fB - fA);
+    const fC = f(C);
+    if (fC * fB <= 0) { A = B; fA = fB; } else { fA /= 2; }
+    B = C;
+    fB = fC;
+  }
+  const sigmaPrime = Math.exp(A / 2);
+  const phiStar = Math.sqrt(phi * phi + sigmaPrime * sigmaPrime);
+  const phiPrime = 1 / Math.sqrt(1 / (phiStar * phiStar) + 1 / v);
+  const muPrime = mu + phiPrime * phiPrime * improvementSum;
+  return {
+    rating: round(muPrime * GLICKO_SCALE + 1500, 2),
+    deviation: round(phiPrime * GLICKO_SCALE, 2),
+    volatility: round(sigmaPrime, 4),
+  };
+}
+
+/** Default Glicko rating for a new team (1500 ± 350, moderate volatility). */
+export const newGlickoRating = (): GlickoRating => ({ rating: 1500, deviation: 350, volatility: 0.06 });
+
+// ---- Repeat-free perfect matching -------------------------------------------
+/**
+ * Pair every team exactly once while avoiding rematches (bounded backtracking,
+ * which is exact for realistic field sizes). Odd fields leave the lowest
+ * unpaired team out.
+ */
+export function perfectMatching(teamIds: string[], forbidden: [string, string][] = []): { matches: [string, string][]; unmatched: string[] } {
+  const teams = [...new Set((Array.isArray(teamIds) ? teamIds : []).filter(Boolean))].slice(0, 20);
+  const blocked = new Set(forbidden.map(([a, b]) => [a, b].sort().join('~')));
+  const isBlocked = (a: string, b: string) => blocked.has([a, b].sort().join('~'));
+  let attempts = 0;
+  const search = (remaining: string[]): [string, string][] | null => {
+    attempts += 1;
+    if (attempts > 20000) return null;
+    if (!remaining.length) return [];
+    const [first, ...rest] = remaining;
+    for (let index = 0; index < rest.length; index += 1) {
+      if (isBlocked(first, rest[index])) continue;
+      const solved = search(rest.filter((_, position) => position !== index));
+      if (solved) return [[first, rest[index]], ...solved];
+    }
+    return null;
+  };
+  if (teams.length % 2 === 0) {
+    const solved = search(teams);
+    return solved ? { matches: solved, unmatched: [] } : { matches: [], unmatched: teams };
+  }
+  for (let index = teams.length - 1; index >= 0; index -= 1) {
+    const solved = search(teams.filter((_, position) => position !== index));
+    if (solved) return { matches: solved, unmatched: [teams[index]] };
+  }
+  return { matches: [], unmatched: teams };
 }
