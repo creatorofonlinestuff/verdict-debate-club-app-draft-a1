@@ -443,10 +443,12 @@ function offlineMotions(form: Record<string, unknown>): Record<string, unknown>[
   const challenge = ['gentle', 'balanced', 'stretch'].includes(String(preferences.challenge)) ? String(preferences.challenge) : 'balanced';
   const matching = OFFLINE_MOTION_BANK.filter(item => categories.includes(item.category));
   const pool = matching.length ? matching : OFFLINE_MOTION_BANK;
-  const offset = seedNumber(`${cleanText(form.seed, 280)}:${challenge}:${pool.length}`) % pool.length;
+  const offset = seedNumber(`${cleanText(form.seed, 280)}:${challenge}:${pool.length}`) % OFFLINE_MOTION_BANK.length;
+  const rotate = (items: typeof OFFLINE_MOTION_BANK, start: number) => items.map((_, index) => items[(start + index) % items.length]);
+  const ordered = [...rotate(pool, offset), ...rotate(OFFLINE_MOTION_BANK, offset)];
+  const picked = ordered.filter((item, index) => ordered.indexOf(item) === index).slice(0, 2);
   const base = challenge === 'gentle' ? 2 : challenge === 'stretch' ? 4 : 3;
-  return [0, 1].map(index => {
-    const item = pool[(offset + index * 2) % pool.length];
+  return picked.map((item, index) => {
     return {
       id: `offline-${index + 1}`,
       wording: item.wording,
