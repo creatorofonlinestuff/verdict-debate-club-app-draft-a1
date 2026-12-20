@@ -4,3 +4,6 @@ verdict_support/.env
 verdict_support/.env.*
 !verdict_support/.env.example
 verdict_support/.local-data/
+
+__pycache__/
+*.pyc
