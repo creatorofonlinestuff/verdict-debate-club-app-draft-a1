@@ -1,7 +1,7 @@
-import assert from 'node:assert/strict';
+﻿import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  ballotsToJson, ballotsToMarkdown, calibrationToMarkdown, copyToClipboard, downloadTextFile,
+  ballotsToHtml, ballotsToJson, ballotsToMarkdown, calibrationToMarkdown, copyToClipboard, downloadTextFile,
   leaderboardToCsv, leaderboardToMarkdown, toJson, type ExportableBallot,
 } from '../src/lib/exports.ts';
 import { estimateFacets } from '../src/lib/models/mfrm.ts';
@@ -25,6 +25,14 @@ test('ballot markdown carries the room, table rows and RFD', () => {
   assert.match(markdown, /## Room 3 · Round 2/);
   assert.match(markdown, /\| A1 \| 25 \| 24 \| 12 \| 61 \|/);
   assert.match(markdown, /Reason for decision.*enforcement mechanism/);
+});
+
+test('printable HTML ballots escape content and include every room', () => {
+  const html = ballotsToHtml([ballot], { tournament: 'Winter <Cup>' });
+  assert.match(html, /<!doctype html>/);
+  assert.match(html, /Room 3/);
+  assert.match(html, /Winter &lt;Cup&gt;/);
+  assert.match(html, /Reason for decision/);
 });
 
 test('ballot JSON is a versioned, parseable export', () => {

@@ -197,8 +197,8 @@ export function synthesizeMotionSet(input = {}, count = 2) {
         categories.length ? `rooted in your ${domain.category.toLowerCase()} interest` : `a ${domain.category.toLowerCase()} prompt to explore`,
         `${prepMinutes}-minute ${challenge} practice`,
         mergedSkills.length ? `builds ${mergedSkills.slice(0, 2).join(' and ')}` : '',
-        seed ? `grown from â€œ${seed.slice(0, 60)}â€` : '',
-      ].filter(Boolean).join(' Â· ') + '.',
+        seed ? `grown from “${seed.slice(0, 60)}”` : '',
+      ].filter(Boolean).join(' · ') + '.',
       tags: domain.tags,
     });
   }

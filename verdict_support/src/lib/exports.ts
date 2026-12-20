@@ -97,3 +97,24 @@ export async function copyToClipboard(text: string): Promise<boolean> {
     return false;
   }
 }
+
+const escapeHtml = (value: unknown): string => String(value ?? '').replace(/[&<>"]/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[character] ?? character));
+
+/** Standalone printable HTML ballot packet (opens straight in a browser, no build step). */
+export function ballotsToHtml(ballots: ExportableBallot[], meta: ExportMeta = {}): string {
+  const rows = ballots.map(ballot => `
+    <section class="ballot">
+      <header><h2>Room ${escapeHtml(ballot.room)}${meta.round ? ` · Round ${escapeHtml(meta.round)}` : ''}</h2><p>Judge: <b>${escapeHtml(ballot.judge || 'Unassigned')}</b></p></header>
+      ${ballot.motion ? `<p class="motion"><b>Motion:</b> ${escapeHtml(ballot.motion)}</p>` : ''}
+      <p class="teams"><b>${escapeHtml(ballot.proposition)}</b> (Proposition) <span>vs</span> <b>${escapeHtml(ballot.opposition)}</b> (Opposition)</p>
+      <table><thead><tr><th>Speaker</th><th>Content</th><th>Style</th><th>Strategy</th><th>Total</th></tr></thead><tbody>
+        ${ballot.scores.map(score => `<tr><td>${escapeHtml(score.speaker)}</td><td>${escapeHtml(score.content ?? '')}</td><td>${escapeHtml(score.style ?? '')}</td><td>${escapeHtml(score.strategy ?? '')}</td><td>${escapeHtml(score.total ?? '')}</td></tr>`).join('')}
+      </tbody></table>
+      <p><b>Best speaker:</b> ${escapeHtml(ballot.bestSpeaker ?? '____________')}</p>
+      <p><b>Reason for decision:</b> ${escapeHtml(ballot.rfd ?? '')}</p>
+      <p class="sign">Signature: ____________________</p>
+    </section>`).join('');
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Adjudicator ballots${meta.tournament ? ` - ${escapeHtml(meta.tournament)}` : ''}</title>
+<style>:root{color-scheme:light}body{font-family:'Plus Jakarta Sans','Segoe UI',sans-serif;color:#2b2622;background:#faf8f5;margin:0;padding:32px}h1{font-family:Lora,Georgia,serif;font-size:26px;margin:0 0 4px}p.meta{color:#6e6257;font-size:12px;margin:0 0 24px}.ballot{background:#fff;border:1px solid #e2d8cb;border-radius:12px;padding:20px;margin:0 0 16px;page-break-inside:avoid}.ballot header{display:flex;justify-content:space-between;gap:12px;align-items:baseline}.ballot h2{font-family:Lora,Georgia,serif;font-size:17px;margin:0}.ballot header p{margin:0;font-size:12px}.motion,.teams{font-size:13px}.teams span{color:#6e6257;margin:0 8px}table{width:100%;border-collapse:collapse;margin:10px 0;font-size:12px}th,td{border:1px solid #e2d8cb;padding:6px 8px;text-align:left}th{background:#f3eee6;font-size:10px;text-transform:uppercase;letter-spacing:.5px}.sign{margin-top:14px}@media print{body{padding:0;background:#fff}.ballot{border:0;border-bottom:1px dashed #999;border-radius:0}}</style></head>
+<body><h1>Adjudicator ballots${meta.tournament ? ` - ${escapeHtml(meta.tournament)}` : ''}</h1><p class="meta">Generated ${escapeHtml(meta.generatedAt ?? new Date().toISOString())} · speaker scale ${escapeHtml(meta.speakerScale ?? 'wsdc')}</p>${rows}</body></html>`;
+}

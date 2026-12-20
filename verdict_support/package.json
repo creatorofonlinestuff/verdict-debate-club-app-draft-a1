@@ -16,6 +16,10 @@
     "test": "tsx --test tests/*.test.ts"
   },
   "dependencies": {
+    "@noble/ciphers": "^2.5.0",
+    "@noble/curves": "^2.5.1",
+    "@noble/hashes": "^2.5.1",
+    "@noble/post-quantum": "^0.8.0",
     "@supabase/supabase-js": "^2.119.2",
     "firebase": "^13.5.1",
     "hash-wasm": "^4.13.0",

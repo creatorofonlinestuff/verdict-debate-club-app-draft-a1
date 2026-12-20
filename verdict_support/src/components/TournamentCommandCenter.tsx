@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+﻿import { useMemo, useState } from 'react';
 import { ResilientStorage } from '../lib/resilientStorage';
 import { fitBtlSideBias } from '../lib/models/btl';
 import { estimateFacets } from '../lib/models/mfrm';
@@ -6,7 +6,7 @@ import { optimalPairings, assignSides } from '../lib/models/pairing';
 import { newGlickoRating, glickoUpdate, type GlickoRating, type TeamStanding, type TournamentBallot } from '../lib/tournament';
 import { CalcPopover } from './CalcPopover';
 import {
-  ballotsToJson, ballotsToMarkdown, calibrationToMarkdown, copyToClipboard, downloadTextFile,
+  ballotsToHtml, ballotsToJson, ballotsToMarkdown, calibrationToMarkdown, copyToClipboard, downloadTextFile,
   leaderboardToCsv, leaderboardToMarkdown, type ExportableBallot, type LeaderboardRow,
 } from '../lib/exports';
 
@@ -167,30 +167,31 @@ export function TournamentCommandCenter({ teams, standings, ballots }: {
         </div>
         <div className="command-table" role="table" aria-label="Live tab">
           <div role="row" className="head"><span>Team</span><span>Glicko-2</span><span>RD</span></div>
-          {boardTeams.map(name => <div role="row" key={name}><span>{name}</span><span>{Math.round((glicko[name] ?? newGlickoRating()).rating)}</span><span>±{Math.round((glicko[name] ?? newGlickoRating()).deviation)}</span></div>)}
+          {boardTeams.map(name => <div role="row" key={name}><span>{name}</span><span>{Math.round((glicko[name] ?? newGlickoRating()).rating)}</span><span>Â±{Math.round((glicko[name] ?? newGlickoRating()).deviation)}</span></div>)}
         </div>
-        <p className={`command-verdict ${btl.balanced ? 'balanced' : 'flagged'}`}>{btl.verdict} {btl.matches} decisive ballot{btl.matches === 1 ? '' : 's'} · prop win rate {Math.round(btl.propWinRate * 100)}%.</p>
+        <p className={`command-verdict ${btl.balanced ? 'balanced' : 'flagged'}`}>{btl.verdict} {btl.matches} decisive ballot{btl.matches === 1 ? '' : 's'} Â· prop win rate {Math.round(btl.propWinRate * 100)}%.</p>
         <div className="command-table" role="table" aria-label="Judge calibration">
           <div role="row" className="head"><span>Judge</span><span>Severity</span><span>Fit</span></div>
           {Object.entries(mfrm.judgeSeverity).slice(0, 8).map(([judge, severity]) => <div role="row" key={judge}><span>{judge}</span><span>{severity > 0 ? '+' : ''}{severity}</span><span>{mfrm.fit[judge]?.interpretation ?? 'consistent'}</span></div>)}
         </div>
-        <CalcPopover formula="P(prop wins) = sigmoid(γ + θ_prop − θ_opp) · severity = mean(score − ability)" title="How the tab is calculated">Glicko-2 updates each team after every ranked ballot. The Bradley-Terry-Luce fit estimates a proposition side bias γ; MFRM separates judge severity from speaker ability so awards are not skewed by an easy panel.</CalcPopover>
+        <CalcPopover formula="P(prop wins) = sigmoid(Î³ + Î¸_prop âˆ’ Î¸_opp) Â· severity = mean(score âˆ’ ability)" title="How the tab is calculated">Glicko-2 updates each team after every ranked ballot. The Bradley-Terry-Luce fit estimates a proposition side bias Î³; MFRM separates judge severity from speaker ability so awards are not skewed by an easy panel.</CalcPopover>
       </section>
     </div>
 
     <div className="command-print-actions">
       <button type="button" className="button secondary" onClick={() => window.print()}>Print ballots (PDF)</button>
-      <button type="button" className="button secondary" onClick={() => downloadTextFile(`round-${round}-ballots.md`, ballotsToMarkdown(exportBallots, { tournament: 'Verdict Debate Club', round, speakerScale: command.speakerScale }), 'text/markdown')}>Ballots · Markdown</button>
-      <button type="button" className="button secondary" onClick={() => downloadTextFile(`round-${round}-ballots.json`, ballotsToJson(exportBallots, { tournament: 'Verdict Debate Club', round, speakerScale: command.speakerScale }), 'application/json')}>Ballots · JSON</button>
+      <button type="button" className="button secondary" onClick={() => downloadTextFile(`round-${round}-ballots.md`, ballotsToMarkdown(exportBallots, { tournament: 'Verdict Debate Club', round, speakerScale: command.speakerScale }), 'text/markdown')}>Ballots Â· Markdown</button>
+      <button type="button" className="button secondary" onClick={() => downloadTextFile(`round-${round}-ballots.json`, ballotsToJson(exportBallots, { tournament: 'Verdict Debate Club', round, speakerScale: command.speakerScale }), 'application/json')}>Ballots Â· JSON</button>
+      <button type="button" className="button secondary" onClick={() => downloadTextFile(`round-${round}-ballots.html`, ballotsToHtml(exportBallots, { tournament: 'Verdict Debate Club', round, speakerScale: command.speakerScale }), 'text/html')}>Ballots Â· HTML</button>
       <button type="button" className="button secondary" onClick={() => void copyToClipboard(ballotsToMarkdown(exportBallots, { tournament: 'Verdict Debate Club', round, speakerScale: command.speakerScale }))}>Copy shareable ballot</button>
-      <button type="button" className="button secondary" onClick={() => downloadTextFile('judge-calibration.md', calibrationToMarkdown(mfrm), 'text/markdown')}>Calibration · Markdown</button>
-      <button type="button" className="button secondary" onClick={() => downloadTextFile('club-leaderboard.md', leaderboardToMarkdown(leaderboardRows), 'text/markdown')}>Leaderboard · Markdown</button>
-      <button type="button" className="button secondary" onClick={() => downloadTextFile('club-leaderboard.csv', leaderboardToCsv(leaderboardRows), 'text/csv')}>Leaderboard · CSV</button>
+      <button type="button" className="button secondary" onClick={() => downloadTextFile('judge-calibration.md', calibrationToMarkdown(mfrm), 'text/markdown')}>Calibration Â· Markdown</button>
+      <button type="button" className="button secondary" onClick={() => downloadTextFile('club-leaderboard.md', leaderboardToMarkdown(leaderboardRows), 'text/markdown')}>Leaderboard Â· Markdown</button>
+      <button type="button" className="button secondary" onClick={() => downloadTextFile('club-leaderboard.csv', leaderboardToCsv(leaderboardRows), 'text/csv')}>Leaderboard Â· CSV</button>
       <span className="muted-inline">Exports use the {command.speakerScale === 'wsdc' ? '60-80' : '50-100'} speaker scale and this round&apos;s rooms.</span>
     </div>
 
     <section className="command-ballots printable" aria-label="Printable ballots">
-      <h3>Round {round} · Adjudicator ballots</h3>
+      <h3>Round {round} Â· Adjudicator ballots</h3>
       {pairing.pairings.map((teams_, pairIndex) => {
         const room = String(pairIndex + 1);
         const judge = command.judges.find(item => item.id === command.roomJudges[room]);
@@ -205,7 +206,7 @@ export function TournamentCommandCenter({ teams, standings, ballots }: {
           </table>
           <p className="command-ballot-comments">Reason for decision (RFD):</p>
           <div className="command-ballot-lines"><span /><span /><span /></div>
-          <p className="command-ballot-comments">Best speaker: ____________ · Team points: Prop ____ · Opp ____ · Signature: ____________</p>
+          <p className="command-ballot-comments">Best speaker: ____________ Â· Team points: Prop ____ Â· Opp ____ Â· Signature: ____________</p>
         </article>;
       })}
     </section>
