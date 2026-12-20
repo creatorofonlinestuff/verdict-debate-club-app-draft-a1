@@ -86,3 +86,102 @@ export function poiWindowAdvice(input: { protectedTimeSeconds: number; remaining
   if (input.remainingSeconds <= 20) return { open: false, advice: 'Too late for a POI - it will eat the final impact.' };
   return { open: true, advice: 'POIs are open. Offer one after their claim, before the impact lands.' };
 }
+
+// ---- Live POIs and the post-speech whip drill --------------------------------
+
+import { forgeArgument } from '../dossier';
+
+export type LivePoi = { at: number; question: string; target: string; reason: string };
+export type WhipDrill = { id: string; title: string; dropped: string; claim: string; warrant: string; impact: string; whipLine: string };
+
+const sentences = (text: string): string[] => String(text ?? '').split(/(?<=[.!?])\s+/).map(item => item.trim()).filter(item => item.split(/\s+/).length >= 4).slice(0, 60);
+
+const mechanismScore = (sentence: string): number => {
+  const words = sentence.split(/\s+/).length;
+  let score = Math.min(2, words / 14);
+  if (/\b(because|therefore|since|which means|leads to|results in|so that)\b/i.test(sentence)) score += 2;
+  if (/\b(study|data|evidence|report|survey|figure)\b/i.test(sentence)) score += 1;
+  if (/\b(who|cost|benefit|harm|students|workers|patients|families|taxpayers)\b/i.test(sentence)) score += 1;
+  if (/\b(outweigh|even if|magnitude|probab|reversib|timeframe|short-term|long-term)\b/i.test(sentence)) score += 1;
+  return Math.round(score * 100) / 100;
+};
+
+/** The sentence with the least mechanism, evidence, stakeholder and weighing support. */
+export function weakestLink(text: string): { sentence: string; reason: string; score: number } | null {
+  const list = sentences(text);
+  if (!list.length) return null;
+  const scored = list.map(sentence => ({ sentence, score: mechanismScore(sentence) })).sort((left, right) => left.score - right.score);
+  const weakest = scored[0];
+  const reason = !/\b(because|therefore|since|which means)\b/i.test(weakest.sentence)
+    ? 'No mechanism words: the claim jumps to the outcome.'
+    : !/\b(who|cost|benefit|harm|students|workers|patients|families|taxpayers)\b/i.test(weakest.sentence)
+      ? 'No stakeholder or cost named: the impact is abstract.'
+      : 'The link is asserted more than supported.';
+  return { ...weakest, reason };
+}
+
+const poiFor = (sentence: string, index: number): string => {
+  const fragment = sentence.replace(/^[^a-z]*/i, '').slice(0, 80).replace(/[.!?]+$/, '');
+  const templates = [
+    `You claimed "${fragment}". What is the mechanism between that and your impact?`,
+    `If "${fragment}" is true, who bears the cost - and is the harm reversible?`,
+    `Does "${fragment}" survive the world where the harm already exists without your policy?`,
+    `How is "${fragment}" different from what the status quo already does?`,
+  ];
+  return templates[index % templates.length];
+};
+
+/** Ranked POIs for the weakest links, timed across the speech. */
+export function generateLivePois(text: string, count = 3): LivePoi[] {
+  const list = sentences(text);
+  if (!list.length) return [];
+  const ranked = list.map(sentence => ({ sentence, score: mechanismScore(sentence) })).sort((left, right) => left.score - right.score).slice(0, Math.max(1, count));
+  return ranked.map((entry, index) => ({
+    at: (index + 1) * 30,
+    question: poiFor(entry.sentence, index),
+    target: entry.sentence.slice(0, 120),
+    reason: entry.score < 2 ? 'Weak mechanism support' : 'Could be answered more precisely',
+  }));
+}
+
+/**
+ * Post-speech drill: claims made early with no later response that shares
+ * their terms are treated as dropped, and turned into whip lines.
+ */
+export function buildWhipDrill(text: string, side: string): WhipDrill[] {
+  const list = sentences(text);
+  if (list.length < 2) return [];
+  const split = Math.max(1, Math.floor(list.length * 0.6));
+  const claims = list.slice(0, split);
+  const responses = list.slice(split);
+  const contentTerms = (sentence: string): string[] => (sentence.toLowerCase().match(/[a-z][a-z'-]{3,}/g) ?? []).filter(term => !['that', 'this', 'with', 'from', 'they', 'their', 'have', 'will', 'would', 'because', 'which'].includes(term));
+  const drilled: WhipDrill[] = [];
+  claims.forEach((claim, index) => {
+    const terms = new Set(contentTerms(claim));
+    const answered = responses.some(response => contentTerms(response).filter(term => terms.has(term)).length >= 2);
+    if (answered) return;
+    const forged = forgeArgument(claim, { side: side === 'opposition' ? 'opposition' : 'proposition', kind: 'rebuttal' });
+    drilled.push({
+      id: `drill-${index + 1}`,
+      title: `Dropped point ${drilled.length + 1}`,
+      dropped: claim,
+      claim: forged?.claim ?? claim,
+      warrant: forged?.warrant ?? 'No warrant recorded for this claim.',
+      impact: forged?.impact ?? 'Therefore it changes the judge\'s decision.',
+      whipLine: `They said "${claim.slice(0, 90)}" - we answered that the mechanism fails, and even if it holds our impact is larger and faster. Extend this as the deciding weighing point.`,
+    });
+  });
+  if (!drilled.length && claims.length) {
+    const extend = claims[claims.length - 1];
+    drilled.push({
+      id: 'drill-extend',
+      title: 'Extension candidate',
+      dropped: extend,
+      claim: extend,
+      warrant: 'This was your sharpest answered claim - extend it rather than opening a new one.',
+      impact: 'Keep the same impact but explain why it outweighs their best response.',
+      whipLine: `Their best answer was partial: extend "${extend.slice(0, 80)}" with the mechanism they did not touch.`,
+    });
+  }
+  return drilled.slice(0, 5);
+}

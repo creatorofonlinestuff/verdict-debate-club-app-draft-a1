@@ -7,8 +7,12 @@ import {
 import { argumentStatuses, groundedExtension, normalizeFramework, preferredExtensions } from '../lib/dung';
 import { ResilientStorage } from '../lib/resilientStorage';
 import { RoundIntelligence } from './RoundIntelligence';
+import { SparringRoom } from './SparringRoom';
+import { DEFAULT_AUDIENCES, analyseForAudience, normalizeVaf } from '../lib/models/vaf';
+import { expectedUtility, sanitizeChain } from '../lib/models/impact';
+import { CalcPopover } from './CalcPopover';
 
-type GraphArgument = { id: string; side: 'proposition' | 'opposition' | 'neutral' };
+type GraphArgument = { id: string; side: 'proposition' | 'opposition' | 'neutral'; speech?: number };
 type ArenaTeam = { id: string; name: string };
 type PersistedArena = {
   formatId: string;
@@ -76,6 +80,9 @@ export function Arena() {
   const [attacks, setAttacks] = useState<[string, string][]>([['Costs fall on small actors', 'Mandate protects the vulnerable']]);
   const [newArgument, setNewArgument] = useState('');
   const [newArgumentSide, setNewArgumentSide] = useState<GraphArgument['side']>('proposition');
+  const [newArgumentSpeech, setNewArgumentSpeech] = useState(-1);
+  const [selectedArgument, setSelectedArgument] = useState<string | null>(null);
+  const [judgeLens, setJudgeLens] = useState('objective');
   const [attackFrom, setAttackFrom] = useState('');
   const [attackTo, setAttackTo] = useState('');
   const [teams, setTeams] = useState<ArenaTeam[]>(defaultTeams);
@@ -102,9 +109,38 @@ export function Arena() {
   const poiOpen = Boolean(segment?.poiAllowed) && !isProtectedWindow(segment, remaining) && remaining > (segment?.poiCloseBeforeEndSeconds ?? 0);
 
   const framework = useMemo(() => normalizeFramework({ arguments: graphArguments.map(item => item.id), attacks }), [graphArguments, attacks]);
-  const statuses = useMemo(() => argumentStatuses(framework), [framework]);
   const preferred = useMemo(() => preferredExtensions(framework), [framework]);
   const grounded = useMemo(() => groundedExtension(framework), [framework]);
+  const vaf = useMemo(() => normalizeVaf({
+    framework,
+    argumentValues: Object.fromEntries(graphArguments.map(item => [item.id, item.side === 'opposition' ? 'security' : item.side === 'neutral' ? 'dignity' : 'equity'])),
+    audiences: DEFAULT_AUDIENCES,
+  }), [framework, graphArguments]);
+  const lensAnalysis = useMemo(() => judgeLens === 'objective' ? null : analyseForAudience(vaf, judgeLens), [vaf, judgeLens]);
+  const effectiveFramework = useMemo(() => lensAnalysis ? { arguments: framework.arguments, attacks: lensAnalysis.defeats } : framework, [lensAnalysis, framework]);
+  const statuses = useMemo(() => argumentStatuses(effectiveFramework), [effectiveFramework]);
+  const lensPreferred = lensAnalysis?.preferred ?? preferred;
+  const highlighted = useMemo(() => {
+    if (!selectedArgument) return new Set<string>();
+    const reachable = new Set<string>([selectedArgument]);
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const [from, to] of attacks) {
+        if (reachable.has(to) && !reachable.has(from)) { reachable.add(from); changed = true; }
+        if (reachable.has(from) && !reachable.has(to)) { reachable.add(to); changed = true; }
+      }
+    }
+    return reachable;
+  }, [selectedArgument, attacks]);
+  const selectedImpact = useMemo(() => {
+    if (!selectedArgument) return null;
+    const state = statuses[selectedArgument] ?? 'undecided';
+    const incoming = framework.attacks.filter(([, to]) => to === selectedArgument).length;
+    const outgoing = framework.attacks.filter(([from]) => from === selectedArgument).length;
+    const chain = sanitizeChain({ link: 1 / (1 + incoming), internalLink: state === 'in' ? 0.85 : state === 'out' ? 0.4 : 0.6, brink: state === 'in' ? 0.9 : 0.5, magnitude: 60 + outgoing * 8, timeframeYears: 5 });
+    return { chain, utility: expectedUtility(chain), incoming, outgoing, state };
+  }, [selectedArgument, statuses, framework]);
 
   const ratings = useMemo(() => updateArenaRatings({}, results), [results]);
   const standings = useMemo(() => arenaStandings(teams, results, ratings), [teams, results, ratings]);
@@ -245,7 +281,7 @@ export function Arena() {
   function addGraphArgument() {
     const id = newArgument.trim().slice(0, 120);
     if (!id || graphArguments.some(item => item.id === id)) return;
-    setGraphArguments(current => [...current, { id, side: newArgumentSide }]);
+    setGraphArguments(current => [...current, { id, side: newArgumentSide, speech: newArgumentSpeech >= 0 ? newArgumentSpeech : undefined }]);
     setNewArgument('');
   }
 
@@ -361,7 +397,12 @@ export function Arena() {
         </section>
 
         <section className="arena-panel arena-graph-panel" aria-labelledby="arenaGraphTitle">
-          <div className="surface-heading"><div><p className="eyebrow">DUNG ARGUMENTATION GRAPH</p><h2 id="arenaGraphTitle">Argument map</h2><p>Grounded extension: {grounded.length ? grounded.join(', ') : 'none (every argument is contested)'} · {preferred.length} preferred extension{preferred.length === 1 ? '' : 's'}.</p></div></div>
+          <div className="surface-heading"><div><p className="eyebrow">DUNG ARGUMENTATION GRAPH</p><h2 id="arenaGraphTitle">Argument map</h2><p>Objective grounded extension: {grounded.length ? grounded.join(', ') : 'none (every argument is contested)'} · {preferred.length} preferred extension{preferred.length === 1 ? '' : 's'}.</p></div></div>
+          <div className="arena-lens" role="group" aria-label="Judge value lens">
+            <button type="button" className={judgeLens === 'objective' ? 'selected' : ''} aria-pressed={judgeLens === 'objective'} onClick={() => setJudgeLens('objective')}>Objective</button>
+            {DEFAULT_AUDIENCES.map(audience => <button type="button" key={audience.id} className={judgeLens === audience.id ? 'selected' : ''} aria-pressed={judgeLens === audience.id} onClick={() => setJudgeLens(audience.id)}>{audience.name}</button>)}
+          </div>
+          {lensAnalysis && <p className="arena-lens-note">{lensAnalysis.audience.values.join(' › ')} - {lensAnalysis.surviving.length} survive, {lensAnalysis.defeated.length} defeated under this lens.</p>}
           <div className="arena-graph-canvas">
             <svg viewBox="0 0 560 380" role="img" aria-label="Argumentation graph">
               <defs><marker id="arena-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" /></marker></defs>
@@ -370,19 +411,40 @@ export function Arena() {
                 const target = graphPositions.find(item => item.id === to);
                 if (!source || !target) return null;
                 const line = edge(source, target);
-                return <line key={`${from}->${to}`} x1={line.x1} y1={line.y1} x2={line.x2} y2={line.y2} markerEnd="url(#arena-arrow)" className="arena-attack-line" />;
+                return <line key={`${from}->${to}`} x1={line.x1} y1={line.y1} x2={line.x2} y2={line.y2} markerEnd="url(#arena-arrow)" className={`arena-attack-line ${selectedArgument && highlighted.has(from) && highlighted.has(to) ? 'chain' : ''}`} />;
               })}
-              {graphPositions.map(node => <g key={node.id} className={`arena-node ${statuses[node.id] ?? 'undecided'} ${node.side}`} transform={`translate(${node.x} ${node.y})`}>
+              {graphPositions.map(node => <g key={node.id} role="button" tabIndex={0} aria-label={`${node.id}, ${statuses[node.id] ?? 'undecided'}`} className={`arena-node ${statuses[node.id] ?? 'undecided'} ${node.side} ${selectedArgument === node.id ? 'selected' : ''} ${selectedArgument && highlighted.has(node.id) ? 'chain' : ''}`} transform={`translate(${node.x} ${node.y})`} onClick={() => setSelectedArgument(current => current === node.id ? null : node.id)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setSelectedArgument(current => current === node.id ? null : node.id); } }}>
+                <title>{node.id} - {statuses[node.id] ?? 'undecided'}</title>
                 <circle r={nodeRadius} />
                 <text textAnchor="middle" dy="-2">{node.id.slice(0, 18)}</text>
                 <text textAnchor="middle" dy="10" className="arena-node-status">{(statuses[node.id] ?? 'undecided').toUpperCase()}</text>
               </g>)}
             </svg>
           </div>
+          {selectedArgument && selectedImpact && <aside className="arena-node-detail" aria-live="polite">
+            <header>
+              <b>{selectedArgument}</b>
+              <span className={`arena-status-chip ${selectedImpact.state}`}>{selectedImpact.state === 'in' ? 'IN · survives' : selectedImpact.state === 'out' ? 'OUT · defeated' : 'UNDEC · contested'}</span>
+              <button type="button" className="quiet-link" onClick={() => setSelectedArgument(null)} aria-label="Close argument details">×</button>
+            </header>
+            <p>
+              {(() => { const speech = graphArguments.find(item => item.id === selectedArgument)?.speech; return speech === undefined ? 'No speech assigned' : `Speech ${speech + 1}: ${segments[speech]?.name ?? 'unknown'}`; })()}
+              {' · '}attacked by {selectedImpact.incoming} · attacks {selectedImpact.outgoing}
+              {' · '}grounded: {grounded.includes(selectedArgument) ? 'yes' : 'no'}
+              {' · '}preferred: {lensPreferred.filter(extension => extension.includes(selectedArgument)).length}/{lensPreferred.length}
+            </p>
+            <div className="arena-node-impact">
+              <span>Bayesian impact score</span>
+              <b>{selectedImpact.utility}</b>
+              <small>P(chain) {Math.round(selectedImpact.chain.link * selectedImpact.chain.internalLink * selectedImpact.chain.brink * 100)}% · magnitude {selectedImpact.chain.magnitude} · {selectedImpact.chain.timeframeYears}y</small>
+            </div>
+            <CalcPopover formula="U = P_link · P_internal · P_brink · M / √T" title="How the impact score is calculated">Incoming attacks lower the link probability, the judge-lens status sets brink and internal-link confidence, and arguments that attack many others carry a larger magnitude. It ranks structural importance, never the truth of the argument.</CalcPopover>
+          </aside>}
           <div className="arena-graph-forms">
             <form className="arena-inline-form" onSubmit={event => { event.preventDefault(); addGraphArgument(); }}>
               <input value={newArgument} onChange={event => setNewArgument(event.target.value)} placeholder="New argument" maxLength={120} aria-label="New argument" />
               <select value={newArgumentSide} onChange={event => setNewArgumentSide(event.target.value as GraphArgument['side'])} aria-label="Argument side"><option value="proposition">Proposition</option><option value="opposition">Opposition</option><option value="neutral">Neutral</option></select>
+              <select value={newArgumentSpeech} onChange={event => setNewArgumentSpeech(Number(event.target.value))} aria-label="Speech source"><option value={-1}>No speech</option>{segments.map((item, index) => <option key={index} value={index}>{index + 1}. {item.name}</option>)}</select>
               <button className="button secondary" type="submit" disabled={!newArgument.trim()}>Add</button>
             </form>
             <form className="arena-inline-form" onSubmit={event => { event.preventDefault(); addAttack(); }}>
@@ -395,6 +457,8 @@ export function Arena() {
         </section>
 
         <RoundIntelligence motion={motion} side="proposition" transcript={transcript} elapsedSeconds={Math.max(0, (segment?.durationSeconds ?? 0) - remaining)} framework={framework} speechNames={segments.map(item => item.name)} />
+
+        <SparringRoom motion={motion} side="proposition" />
 
         <section className="arena-panel arena-standings-panel" aria-labelledby="arenaStandingsTitle">
           <div className="surface-heading"><div><p className="eyebrow">GLICKO-2 TOURNAMENT STANDINGS</p><h2 id="arenaStandingsTitle">Room standings</h2><p>Ratings update after every result; deviations shrink as evidence accumulates.</p></div></div>

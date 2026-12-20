@@ -5,6 +5,10 @@ import { estimateFacets } from '../lib/models/mfrm';
 import { optimalPairings, assignSides } from '../lib/models/pairing';
 import { newGlickoRating, glickoUpdate, type GlickoRating, type TeamStanding, type TournamentBallot } from '../lib/tournament';
 import { CalcPopover } from './CalcPopover';
+import {
+  ballotsToJson, ballotsToMarkdown, calibrationToMarkdown, copyToClipboard, downloadTextFile,
+  leaderboardToCsv, leaderboardToMarkdown, type ExportableBallot, type LeaderboardRow,
+} from '../lib/exports';
 
 type Judge = { id: string; name: string; lockedTeams: string[] };
 type CommandState = { checkedIn: string[]; judges: Judge[]; roomJudges: Record<string, string>; speakerScale: 'wsdc' | 'bp' };
@@ -97,6 +101,17 @@ export function TournamentCommandCenter({ teams, standings, ballots }: {
 
   const boardTeams = standings?.map(row => row.name) ?? teams.map(team => team.name);
 
+  const exportBallots: ExportableBallot[] = pairing.pairings.map((teams_, pairIndex) => {
+    const sides = assignSides({ id: teams_[0], power: 0 }, { id: teams_[1], power: 0 });
+    const judge = command.judges.find(item => item.id === command.roomJudges[String(pairIndex + 1)]);
+    return { room: pairIndex + 1, judge: judge?.name ?? 'Unassigned', round, proposition: sides.proposition, opposition: sides.opposition, scores: [], rfd: '' };
+  });
+  const leaderboardRows: LeaderboardRow[] = boardTeams.map(name => {
+    const rating = glicko[name] ?? newGlickoRating();
+    const standing = standings?.find(row => row.name === name);
+    return { team: name, rating: rating.rating, deviation: rating.deviation, wins: standing?.wins ?? 0, losses: 0, draws: 0 };
+  });
+
   return <section className="surface tournament-command" aria-labelledby="tournamentCommandTitle">
     <div className="surface-heading"><div><p className="eyebrow">COMMAND CENTER</p><h2 id="tournamentCommandTitle">Run the tournament, not just the table.</h2><p>Check-ins, judge assignment with conflict locks, calibrated speaker scales, Glicko-2 and side-bias audits, and printable ballots - saved in this browser.</p></div>
       <span className="arena-badge">{checkedIn.size}/{boardTeams.length} checked in</span>
@@ -164,8 +179,14 @@ export function TournamentCommandCenter({ teams, standings, ballots }: {
     </div>
 
     <div className="command-print-actions">
-      <button type="button" className="button secondary" onClick={() => window.print()}>Print ballots &amp; feedback sheets</button>
-      <span className="muted-inline">Prints the room sheets below with the {command.speakerScale === 'wsdc' ? '60-80' : '50-100'} speaker scale.</span>
+      <button type="button" className="button secondary" onClick={() => window.print()}>Print ballots (PDF)</button>
+      <button type="button" className="button secondary" onClick={() => downloadTextFile(`round-${round}-ballots.md`, ballotsToMarkdown(exportBallots, { tournament: 'Verdict Debate Club', round, speakerScale: command.speakerScale }), 'text/markdown')}>Ballots · Markdown</button>
+      <button type="button" className="button secondary" onClick={() => downloadTextFile(`round-${round}-ballots.json`, ballotsToJson(exportBallots, { tournament: 'Verdict Debate Club', round, speakerScale: command.speakerScale }), 'application/json')}>Ballots · JSON</button>
+      <button type="button" className="button secondary" onClick={() => void copyToClipboard(ballotsToMarkdown(exportBallots, { tournament: 'Verdict Debate Club', round, speakerScale: command.speakerScale }))}>Copy shareable ballot</button>
+      <button type="button" className="button secondary" onClick={() => downloadTextFile('judge-calibration.md', calibrationToMarkdown(mfrm), 'text/markdown')}>Calibration · Markdown</button>
+      <button type="button" className="button secondary" onClick={() => downloadTextFile('club-leaderboard.md', leaderboardToMarkdown(leaderboardRows), 'text/markdown')}>Leaderboard · Markdown</button>
+      <button type="button" className="button secondary" onClick={() => downloadTextFile('club-leaderboard.csv', leaderboardToCsv(leaderboardRows), 'text/csv')}>Leaderboard · CSV</button>
+      <span className="muted-inline">Exports use the {command.speakerScale === 'wsdc' ? '60-80' : '50-100'} speaker scale and this round&apos;s rooms.</span>
     </div>
 
     <section className="command-ballots printable" aria-label="Printable ballots">

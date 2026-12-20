@@ -545,3 +545,68 @@
 
 @media (max-width: 1040px) { .ri-grid { grid-template-columns: 1fr; } }
 @media (max-width: 640px) { .ri-form, .ri-metrics { grid-template-columns: 1fr 1fr; } .ri-form input { grid-column: span 2; } }
+
+/* ---- Interactive Dung / VAF clash map ---- */
+.arena-lens { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+.arena-lens button { border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--muted); font-size: 0.6rem; font-weight: 700; padding: 5px 9px; }
+.arena-lens button.selected { background: var(--brand); border-color: var(--brand); color: #fffdf9; }
+.arena-lens-note { margin: 0 0 8px; color: var(--muted); font-family: var(--vs-font-mono); font-size: 0.58rem; }
+
+.arena-node { cursor: pointer; outline: none; --node-in: #2f7d5b; --node-out: #a3324a; --node-undec: #b47b1e; }
+.arena-node circle { transition: stroke-width 0.15s, opacity 0.15s; }
+.arena-node.in circle { fill: color-mix(in srgb, var(--node-in) 22%, var(--surface)); stroke: var(--node-in); }
+.arena-node.out circle { fill: color-mix(in srgb, var(--node-out) 16%, var(--surface)); stroke: var(--node-out); stroke-dasharray: 4 3; }
+.arena-node.undecided circle { fill: color-mix(in srgb, var(--node-undec) 18%, var(--surface)); stroke: var(--node-undec); }
+.arena-node.in .arena-node-status { fill: var(--node-in); }
+.arena-node.out .arena-node-status { fill: var(--node-out); }
+.arena-node.undecided .arena-node-status { fill: var(--node-undec); }
+.arena-node.selected circle { stroke-width: 4; }
+.arena-node.chain circle { stroke-width: 3; }
+.arena-node:focus-visible circle { stroke-width: 4; }
+.arena-attack-line.chain { stroke: var(--brand); stroke-width: 2.6; opacity: 1; }
+
+.arena-node-detail { display: grid; gap: 6px; margin-top: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.arena-node-detail header { display: flex; align-items: center; gap: 8px; }
+.arena-node-detail header b { flex: 1; font-size: 0.78rem; }
+.arena-status-chip { padding: 2px 7px; border: 1px solid var(--line); border-radius: 999px; font-family: var(--vs-font-mono); font-size: 0.5rem; letter-spacing: 0.6px; }
+.arena-status-chip.in { background: color-mix(in srgb, #2f7d5b 16%, var(--surface)); color: #2f7d5b; border-color: #2f7d5b; }
+.arena-status-chip.out { background: color-mix(in srgb, #a3324a 14%, var(--surface)); color: #a3324a; border-color: #a3324a; }
+.arena-status-chip.undecided { background: color-mix(in srgb, #b47b1e 16%, var(--surface)); color: #8a5e13; border-color: #b47b1e; }
+.arena-node-detail p { margin: 0; color: var(--muted); font-size: 0.64rem; line-height: 1.5; }
+.arena-node-impact { display: grid; grid-template-columns: 1fr auto; gap: 0 10px; align-items: center; padding: 8px 9px; border-radius: 10px; background: var(--surface-raised); }
+.arena-node-impact span { font-family: var(--vs-font-mono); font-size: 0.52rem; letter-spacing: 0.8px; text-transform: uppercase; color: var(--muted); }
+.arena-node-impact b { grid-row: span 2; font-family: var(--vs-font-mono); font-size: 1.4rem; color: var(--brand-strong); }
+.arena-node-impact small { color: var(--muted); font-size: 0.56rem; }
+
+/* ---- Practice Sparring Room ---- */
+.sparring-room { grid-column: span 12; }
+.sparring-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(280px, 0.8fr); gap: 12px; }
+.sparring-speech { display: grid; gap: 8px; min-width: 0; }
+.sparring-clock { display: grid; gap: 6px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-raised); }
+.sparring-clock b { font-family: var(--vs-font-mono); font-size: clamp(2.2rem, 6vw, 3.4rem); line-height: 1; color: var(--brand-strong); font-variant-numeric: tabular-nums; }
+.sparring-clock.overtime b { color: var(--brand); }
+.sparring-clock-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; font-size: 0.62rem; color: var(--muted); }
+.sparring-controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.sparring-controls select { border: 1px solid var(--line); border-radius: 10px; background: var(--field); color: var(--ink); padding: 8px 10px; font: inherit; font-size: 0.66rem; }
+.sparring-input { display: grid; gap: 6px; }
+.sparring-input textarea { width: 100%; resize: vertical; border: 1px solid var(--line); border-radius: 12px; background: var(--field); color: var(--ink); padding: 10px; font: inherit; font-size: var(--vs-text-sm); line-height: 1.55; }
+.sparring-input textarea:focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 16%, transparent); }
+.sparring-input .voice-button { justify-self: start; }
+.sparring-pois { display: grid; gap: 6px; align-content: start; min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-raised); }
+.sparring-pois-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sparring-pois-head h3 { margin: 0; font-family: var(--vs-font-display); font-size: var(--vs-text-md); }
+.sparring-poi { display: grid; gap: 3px; padding: 8px 9px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.sparring-poi.ai { border-color: var(--accent); background: var(--accent-soft); }
+.sparring-poi-time { justify-self: start; padding: 1px 5px; border-radius: 999px; background: var(--brand); color: #fffdf9; font-family: var(--vs-font-mono); font-size: 0.5rem; letter-spacing: 0.8px; }
+.sparring-poi p { margin: 0; font-size: 0.66rem; line-height: 1.5; }
+.sparring-poi small { color: var(--muted); font-size: 0.56rem; }
+.sparring-drill { display: grid; gap: 8px; margin-top: 12px; }
+.sparring-drill-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px; }
+.sparring-drill-card { display: grid; gap: 4px; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.sparring-drill-card header { font-family: var(--vs-font-mono); font-size: 0.52rem; letter-spacing: 0.8px; text-transform: uppercase; color: var(--brand-strong); }
+.sparring-drill-card p { margin: 0; display: grid; grid-template-columns: 16px 1fr; gap: 5px; font-size: 0.64rem; line-height: 1.5; }
+.sparring-drill-card em { display: grid; place-items: center; width: 16px; height: 16px; border-radius: 5px; background: var(--brand); color: #fffdf9; font-family: var(--vs-font-mono); font-size: 0.52rem; font-style: normal; }
+.sparring-drill-card .sparring-dropped { display: block; color: var(--muted); }
+.sparring-drill-card blockquote { margin: 0; padding: 6px 8px; border-left: 3px solid var(--accent); border-radius: 0 8px 8px 0; background: var(--surface-raised); font-size: 0.62rem; line-height: 1.5; }
+
+@media (max-width: 1040px) { .sparring-grid { grid-template-columns: 1fr; } }
