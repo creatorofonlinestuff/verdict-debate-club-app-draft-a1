@@ -1,5 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { localApi } from '../lib/local-api';
+import {
+  PERMISSION_LABELS, ROLE_LABELS, SUB_ADMIN_PERMISSIONS, appealOverrideFor, canWithRole, loadRbacState, pendingRbacTasks,
+  queueRbacSync, recordAppealOverride, saveRbacState, setActiveRole, togglePermission, type ClientRbacState, type ClientRole,
+} from '../lib/client-rbac';
 
 type AdminLevel = 'owner' | 'admin' | 'sub_admin' | null;
 type AdminMe = { admin: { level: AdminLevel; permissions: string[]; storedRole: string }; ownerConfigured: boolean; subAdminPermissions: string[] };
@@ -121,6 +125,7 @@ export function AdminDashboard() {
   if (!level) return <section className="admin-dashboard">
     <div className="development-intro"><span className="date-chip">ADMIN &amp; ROLES</span><h2>Admin access is required.</h2><p>This space is for the owner, admins and sub-admins. Ask an administrator for a role, or sign in with the owner account configured on the server.</p></div>
     {error && <div className="notice-message error" role="alert">{error}</div>}
+    <LocalRbacSandbox />
   </section>;
 
   return <section className="admin-dashboard" aria-labelledby="adminHeading">
@@ -132,6 +137,7 @@ export function AdminDashboard() {
     {error && <div className="notice-message error" role="alert">{error}</div>}
     {notice && <div className="notice-message success" role="status">{notice}</div>}
     {!me?.ownerConfigured && <div className="notice-message info">No OWNER_EMAIL or OWNER_USER_ID is set on this server yet, so nobody has guaranteed root access. Add one to <code>.env</code>.</div>}
+    <LocalRbacSandbox />
 
     <section className="surface admin-users">
       <div className="surface-heading">
@@ -186,6 +192,85 @@ export function AdminDashboard() {
         <div className="surface-heading"><div><p className="eyebrow">ACCOUNTABILITY</p><h2>Audit trail</h2><p>Every role change, permission toggle and restriction is recorded.</p></div></div>
         {logs.length ? <ul className="admin-audit">{logs.map(log => <li key={log.id}><span className={`audit-action ${log.action}`}>{log.action.replaceAll('_', ' ')}</span><div><b>{log.actorId ? `Actor ${log.actorId.slice(0, 8)}` : 'System'}{log.targetUserId ? ` → ${log.targetUserId.slice(0, 8)}` : ''}</b>{log.detail && <small>{log.detail}</small>}</div><time>{new Date(log.createdAt).toLocaleString()}</time></li>)}</ul> : <div className="empty-inline"><p>No audit entries yet.</p></div>}
       </section>}
+    </div>
+  </section>;
+}
+
+const roleDescriptions: Record<ClientRole, string> = {
+  owner: 'Everything, and untouchable',
+  admin: 'Manage people and content',
+  sub_admin: 'Only ticked permissions',
+  member: 'No admin powers',
+};
+
+const probePermissions = ['can_review_appeals', 'can_manage_debates', 'can_view_audit_logs'];
+
+function LocalRbacSandbox() {
+  const [state, setState] = useState<ClientRbacState>(() => loadRbacState());
+  const [pending, setPending] = useState(() => pendingRbacTasks());
+  const [notice, setNotice] = useState('');
+  const [appealId, setAppealId] = useState('appeal-local-1');
+  const [appealNote, setAppealNote] = useState('');
+  const currentOverride = appealOverrideFor(state, appealId.trim());
+
+  function commit(next: ClientRbacState, sync?: { kind: 'role_change' | 'appeal_override'; payload: Record<string, unknown> }) {
+    setState(next);
+    const saved = saveRbacState(next);
+    if (sync) queueRbacSync(sync.kind, sync.payload);
+    setPending(pendingRbacTasks());
+    setNotice(saved.ok
+      ? sync ? 'Saved in this browser and queued for the server.' : 'Saved in this browser.'
+      : `Could not save: ${saved.error ?? 'storage unavailable'}`);
+  }
+
+  function switchRole(role: ClientRole) {
+    commit(setActiveRole(state, role), { kind: 'role_change', payload: { role } });
+  }
+
+  function override(decision: 'approved' | 'denied') {
+    const id = appealId.trim();
+    if (!id) { setNotice('Enter an appeal id first.'); return; }
+    commit(recordAppealOverride(state, id, decision, appealNote), { kind: 'appeal_override', payload: { appealId: id, decision, note: appealNote } });
+    setAppealNote('');
+  }
+
+  return <section className="surface rbac-sandbox" aria-labelledby="rbacSandboxTitle">
+    <div className="surface-heading">
+      <div><p className="eyebrow">OFFLINE RBAC SANDBOX</p><h2 id="rbacSandboxTitle">Switch roles and test permissions instantly.</h2><p>Works before the Supabase admin tables exist: state lives in this browser&apos;s self-healing storage and every change is queued in the sync outbox. The server still enforces the real rules when you are online.</p></div>
+      <span className="rbac-outbox">{pending} queued</span>
+    </div>
+    {notice && <p className="rbac-notice" role="status">{notice}</p>}
+    <div className="rbac-role-switch" role="group" aria-label="Switch local role">
+      {(['owner', 'admin', 'sub_admin', 'member'] as ClientRole[]).map(role => <button key={role} type="button" aria-pressed={state.activeRole === role} className={state.activeRole === role ? 'selected' : ''} onClick={() => switchRole(role)}>
+        <b>{ROLE_LABELS[role]}</b><span>{roleDescriptions[role]}</span>
+      </button>)}
+    </div>
+    {state.activeRole === 'sub_admin' && <div className="rbac-permissions" role="group" aria-label="Sub-admin permissions">
+      {SUB_ADMIN_PERMISSIONS.map(permission => <label key={permission} className="rbac-permission">
+        <input type="checkbox" checked={state.permissions.includes(permission)} onChange={() => commit(togglePermission(state, permission))} />
+        <span>{PERMISSION_LABELS[permission] ?? permission}</span>
+      </label>)}
+    </div>}
+    <div className="rbac-probe">
+      <h3>Permission probe</h3>
+      <div>{probePermissions.map(permission => {
+        const allowed = canWithRole(state.activeRole, state.permissions, permission);
+        return <span key={permission} className={`rbac-probe-chip ${allowed ? 'allowed' : 'denied'}`}>{allowed ? '✓' : '×'} {PERMISSION_LABELS[permission] ?? permission}</span>;
+      })}</div>
+    </div>
+    <div className="rbac-appeals">
+      <h3>Appeal overrides</h3>
+      <form className="rbac-appeal-form" onSubmit={event => { event.preventDefault(); override('approved'); }}>
+        <input value={appealId} onChange={event => setAppealId(event.target.value)} placeholder="Appeal id" aria-label="Appeal id" maxLength={80} />
+        <input value={appealNote} onChange={event => setAppealNote(event.target.value)} placeholder="Reviewer note (optional)" aria-label="Reviewer note" maxLength={300} />
+        <button className="button secondary" type="submit">Approve locally</button>
+        <button className="button secondary" type="button" onClick={() => override('denied')}>Uphold locally</button>
+      </form>
+      {currentOverride && <p className="rbac-current">Current local decision for <b>{currentOverride.appealId}</b>: <span className={`rbac-override ${currentOverride.decision}`}>{currentOverride.decision}</span></p>}
+      {state.appealOverrides.length ? <ul className="rbac-override-list">{state.appealOverrides.map(item => <li key={item.appealId}>
+        <b>{item.appealId}</b><span className={`rbac-override ${item.decision}`}>{item.decision}</span>
+        <small>{item.note || 'No note'} · {new Date(item.at).toLocaleString()}</small>
+      </li>)}</ul> : <p className="rbac-empty">No local appeal overrides yet.</p>}
     </div>
   </section>;
 }

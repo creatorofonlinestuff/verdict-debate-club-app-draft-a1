@@ -1,6 +1,6 @@
-import test from 'node:test';
+﻿import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -127,6 +127,10 @@ test('every --vs-* token used by the new layers is defined', () => {
     'styles/guest-access.css',
     'styles/admin-dashboard.css',
     'styles/states.css',
+    'styles/papertrail.css',
+    'styles/arena.css',
+    'styles/dossier.css',
+    'styles/rbac.css',
   ];
   const css = layerFiles.map(read).join('\n');
   const defined = new Set(
@@ -141,4 +145,11 @@ test('every --vs-* token used by the new layers is defined', () => {
 test('tokens are declared exactly once', () => {
   const names = [...read('styles/tokens.css').matchAll(/(--vs-[a-z0-9-]+)\s*:/g)].map(match => match[1]);
   assert.equal(new Set(names).size, names.length);
+});
+
+test('the Papertrail skin replaces the legacy stylesheets', () => {
+  assert.equal(existsSync(path.join(src, 'styles.css')), false, 'legacy styles.css still exists');
+  assert.equal(existsSync(path.join(src, 'comfort.css')), false, 'legacy comfort.css still exists');
+  assert.ok(read('styles/papertrail.css').includes('Papertrail'), 'the skin should identify its design language');
+  assert.ok(read('styles/index.css').includes('./papertrail.css'), 'index.css should import the skin');
 });

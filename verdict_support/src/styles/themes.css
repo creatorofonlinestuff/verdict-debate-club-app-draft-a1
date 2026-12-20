@@ -1,6 +1,23 @@
 /* Active color themes. Loaded after the legacy base so these values keep
    winning the cascade exactly as they did inside comfort.css. */
-:root,
+:root {
+  color-scheme: light;
+  --canvas: #faf8f5;
+  --surface: #fffdf9;
+  --surface-raised: #f3eee6;
+  --surface-soft: #efe3da;
+  --field: #fbf6ef;
+  --ink: #2b2622;
+  --muted: #6e6257;
+  --line: #e2d8cb;
+  --brand: #6b1d2f;
+  --brand-strong: #4e1522;
+  --accent: #b0763a;
+  --accent-soft: #f0e1ce;
+  --deep: #3a2a24;
+  --success-bg: #e4ebdd;
+  --error-bg: #f3e1e0;
+}
 :root[data-theme="garden"] {
   color-scheme: light;
   --canvas: #dce6db;

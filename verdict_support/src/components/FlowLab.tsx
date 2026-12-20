@@ -6,7 +6,9 @@ import {
 } from '../lib/flow';
 import { DEBATE_FORMATS, getFormatConfig } from '../lib/timers';
 import { ClashGraph } from './ClashGraph';
+import { StimuliDossier } from './StimuliDossier';
 import { ResilientStorage } from '../lib/resilientStorage';
+import type { ForgedArgument } from '../lib/dossier';
 
 const flowStorage = new ResilientStorage({ namespace: 'verdict-flow', schemaVersion: 1 });
 const LEGACY_STORAGE_PREFIX = 'verdict-flow-lab:';
@@ -20,7 +22,7 @@ const paceAdvice: Record<string, string> = {
   'very quick': 'Above 180 wpm: breathe and let each impact land before the next.',
 };
 
-export function FlowLab({ learnerId }: { learnerId: string }) {
+export function FlowLab({ learnerId, accessToken }: { learnerId: string; accessToken?: string }) {
   const [formatId, setFormatId] = useState('wsdc');
   const [cards, setCards] = useState<FlowCard[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -85,6 +87,21 @@ export function FlowLab({ learnerId }: { learnerId: string }) {
     setCards(current => current.map(card => card.id === id ? { ...card, status } : card));
   }
 
+  function forgeCard(argument: ForgedArgument) {
+    const card = createFlowCard({
+      segmentIndex: composer.segmentIndex,
+      side: argument.side,
+      kind: argument.kind === 'rebuttal' ? 'rebuttal' : 'argument',
+      claim: argument.claim,
+      warrant: argument.warrant,
+      impact: argument.impact,
+      source: 'Forged from dossier excerpt',
+    });
+    if (card) setCards(current => [...current, card]);
+  }
+
+  const dossierTopic = outline[outline.length - 1]?.claim ?? cards[cards.length - 1]?.claim ?? '';
+
   return <section className="flow-lab" aria-labelledby="flowLabHeading">
     <div className="development-intro">
       <span className="date-chip">FLOW · ARGUMENT MAP · DELIVERY</span>
@@ -105,6 +122,8 @@ export function FlowLab({ learnerId }: { learnerId: string }) {
       <span className={`flow-balance ${summary.clashBalance.leaning}`}>Clash: {summary.clashBalance.leaning}</span>
     </div>
 
+    <div className="flow-lab-split">
+      <div className="flow-lab-main">
     <div className="flow-board" role="region" aria-label="Flow board" tabIndex={0}>
       {columns.map(column => {
         const columnCards = cards.filter(card => card.segmentIndex === column.index);
@@ -129,6 +148,9 @@ export function FlowLab({ learnerId }: { learnerId: string }) {
           </div>
         </section>;
       })}
+    </div>
+      </div>
+      <StimuliDossier topic={dossierTopic} accessToken={accessToken} onForge={forgeCard} />
     </div>
 
     {cards.length > 0 && <section className="surface clash-graph-surface"><ClashGraph cards={cards} /></section>}

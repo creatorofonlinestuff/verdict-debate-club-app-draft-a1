@@ -1,9 +1,8 @@
 /* CSS entry point. Import order is the cascade order:
-   tokens -> legacy base -> themes -> legacy components -> new layers. */
+   tokens -> themes -> Papertrail skin -> feature layers. */
 @import "./tokens.css";
-@import "../styles.css";
 @import "./themes.css";
-@import "../comfort.css";
+@import "./papertrail.css";
 @import "./base.css";
 @import "./layout.css";
 @import "./components.css";
@@ -15,3 +14,6 @@
 @import "./guest-access.css";
 @import "./admin-dashboard.css";
 @import "./states.css";
+@import "./arena.css";
+@import "./dossier.css";
+@import "./rbac.css";

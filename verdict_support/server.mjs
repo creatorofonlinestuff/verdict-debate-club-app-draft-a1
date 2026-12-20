@@ -7,6 +7,7 @@ import { createDecipheriv, createHash, randomBytes, randomUUID, scrypt as scrypt
 import { DatabaseSync } from 'node:sqlite';
 import { createServer as createViteServer, loadEnv } from 'vite';
 import { motionCatalog } from './motion-catalog.js';
+import { synthesizeMotionSet } from './shared/motion-synthesis.mjs';
 import { argon2id } from 'hash-wasm';
 import { DEBATE_FORMATS, applyRoomAction, createRoomTimerState, normalizeFormatId, parseRoomTimerState, timerSnapshot } from './shared/debate-formats.js';
 import { createMotionVault } from './shared/motion-vault.mjs';
@@ -1601,73 +1602,9 @@ function normalizeGeneratedMotions(raw, input) {
   return motions;
 }
 
-// Curated offline bank used when no AI provider is configured (or the learner
-// is not signed in). Entries stay balanced and age-appropriate, like the
-// community-shared motion bank in shared/motion-vault.mjs.
-const offlineMotionBank = [
-  { category: 'Education', format: 'World Schools', wording: 'This House would replace graded homework with optional practice sets.', context: 'Weigh independent practice and feedback against unequal support at home, teacher workload and how students stay accountable.', stakeholders: ['students', 'families', 'teachers'], skills: ['argument', 'analysis', 'evidence'], tags: ['school life', 'homework', 'assessment'] },
-  { category: 'Education', format: 'Classroom practice', wording: 'This House believes every school should teach a dedicated course on media and AI literacy.', context: 'Compare critical skills and safety with curriculum time, teacher training and differing family views.', stakeholders: ['students', 'teachers', 'families'], skills: ['analysis', 'evidence', 'listening'], tags: ['AI', 'media', 'school life'] },
-  { category: 'Technology', format: 'Public Forum', wording: 'This House would require AI assistants used in schools to show their sources when asked.', context: 'Balance transparency and trust with privacy, accuracy limits and the burden on schools and providers.', stakeholders: ['students', 'teachers', 'technology providers'], skills: ['evidence', 'questioning', 'rebuttal'], tags: ['AI', 'trust', 'school life'] },
-  { category: 'Technology', format: 'British Parliamentary', wording: 'This House would ban targeted advertising to minors.', context: 'Explore protection and attention alongside access to free services, family choice and enforcement.', stakeholders: ['young people', 'platforms', 'advertisers', 'regulators'], skills: ['clash', 'strategy', 'analysis'], tags: ['social media', 'privacy', 'technology'] },
-  { category: 'Climate and energy', format: 'World Schools', wording: 'This House would make public transport free for students during school hours.', context: 'Weigh access, congestion and emissions against public spending, service quality and who benefits most.', stakeholders: ['students', 'families', 'transport workers', 'taxpayers'], skills: ['evidence', 'analysis', 'argument'], tags: ['climate', 'transport', 'equity'] },
-  { category: 'Climate and energy', format: 'Public Forum', wording: 'This House believes cities should pedestrianise their busiest shopping streets.', context: 'Compare safer, cleaner streets with accessibility, local business needs and delivery logistics.', stakeholders: ['residents', 'shopkeepers', 'commuters', 'city planners'], skills: ['stakeholders', 'clash', 'strategy'], tags: ['climate', 'transport', 'public policy'] },
-  { category: 'Public policy', format: 'World Schools', wording: 'This House would give residents a direct say over a share of the local budget.', context: 'Consider participation and trust alongside expertise, turnout gaps and slower decisions.', stakeholders: ['residents', 'local government', 'community groups'], skills: ['argument', 'listening', 'strategy'], tags: ['governance', 'public policy', 'community'] },
-  { category: 'Public policy', format: 'British Parliamentary', wording: 'This House would lower the voting age to sixteen in all local elections.', context: 'Examine representation and civic learning against maturity debates, turnout and practical design.', stakeholders: ['young people', 'voters', 'election officials'], skills: ['argument', 'rebuttal', 'listening'], tags: ['student voice', 'governance'] },
-  { category: 'Media and culture', format: 'Public Forum', wording: 'This House would require clear labels on AI-generated images and audio shared online.', context: 'Balance informed audiences and trust with detection limits, free expression and enforcement.', stakeholders: ['audiences', 'creators', 'platforms'], skills: ['evidence', 'argument', 'analysis'], tags: ['AI', 'media', 'trust'] },
-  { category: 'Media and culture', format: 'Classroom practice', wording: 'This House believes schools should teach film and series analysis alongside literature.', context: 'Discuss relevance and critical skills against curriculum time, exam traditions and teacher preparation.', stakeholders: ['students', 'teachers', 'families'], skills: ['analysis', 'listening', 'argument'], tags: ['media', 'school life', 'arts'] },
-  { category: 'Health and wellbeing', format: 'World Schools', wording: 'This House would make mental-health first aid training a requirement for teachers.', context: 'Weigh early support and safety against training time, role limits and confidentiality concerns.', stakeholders: ['students', 'teachers', 'families', 'health services'], skills: ['stakeholders', 'evidence', 'listening'], tags: ['wellbeing', 'school life'] },
-  { category: 'Health and wellbeing', format: 'Public Forum', wording: 'This House would fund free community sport access for every young person.', context: 'Compare participation and belonging with facility costs, transport and varied interests.', stakeholders: ['young people', 'families', 'clubs', 'local government'], skills: ['stakeholders', 'analysis', 'teamwork'], tags: ['wellbeing', 'community', 'equity'] },
-  { category: 'Economy and work', format: 'British Parliamentary', wording: 'This House would require companies to publish their pay gaps.', context: 'Explore accountability and fairness alongside privacy, interpretation problems and compliance costs.', stakeholders: ['workers', 'employers', 'investors'], skills: ['evidence', 'clash', 'analysis'], tags: ['economy', 'work', 'equity'] },
-  { category: 'Economy and work', format: 'World Schools', wording: 'This House would pay young people a wage for community volunteering.', context: 'Weigh access and recognition against motivation, public cost and unequal free time.', stakeholders: ['young people', 'community groups', 'taxpayers'], skills: ['argument', 'stakeholders', 'rebuttal'], tags: ['community', 'work', 'economy'] },
-  { category: 'Ethics and rights', format: 'British Parliamentary', wording: 'This House would prohibit facial recognition cameras in schools.', context: 'Balance safety and convenience with privacy, error rates and how young people consent.', stakeholders: ['students', 'teachers', 'families', 'technology providers'], skills: ['evidence', 'clash', 'questioning'], tags: ['privacy', 'technology', 'school life'] },
-  { category: 'Ethics and rights', format: 'World Schools', wording: 'This House would give workers a legal right to ignore work messages after hours.', context: 'Consider wellbeing and boundaries alongside flexibility, service roles and small businesses.', stakeholders: ['workers', 'employers', 'customers'], skills: ['analysis', 'stakeholders', 'rebuttal'], tags: ['work', 'wellbeing', 'rights'] },
-  { category: 'Governance', format: 'British Parliamentary', wording: 'This House would use randomly selected citizen panels to set local budget priorities.', context: 'Compare broader participation with representation, expertise and follow-through by elected leaders.', stakeholders: ['residents', 'elected leaders', 'public services'], skills: ['clash', 'strategy', 'evidence', 'questioning'], tags: ['governance', 'public policy'] },
-  { category: 'Governance', format: 'Classroom practice', wording: 'This House believes student councils should control a small, transparent school budget.', context: 'Explore meaningful participation and budgeting skills against inclusion, oversight and student authority.', stakeholders: ['students', 'teachers', 'school leaders'], skills: ['argument', 'teamwork', 'strategy'], tags: ['student voice', 'school life', 'governance'] },
-];
-
 function offlineGeneratedMotions(input) {
-  const seedWords = input.seed.toLowerCase().split(/[^a-z]+/).filter(word => word.length > 3);
-  const scored = offlineMotionBank.map(item => ({
-    item,
-    score: (input.categories.includes(item.category) ? 2 : 0) + item.tags.filter(tag => seedWords.some(word => tag.toLowerCase().includes(word) || word.includes(tag.toLowerCase().split(' ')[0]))).length,
-  }));
-  const bestScore = Math.max(...scored.map(entry => entry.score));
-  const pool = bestScore > 0 ? scored.filter(entry => entry.score === bestScore).map(entry => entry.item) : offlineMotionBank;
-  const hash = hashMotionSeed([input.seed, input.categories.join('|'), input.skills.join('|'), input.challenge, input.prepMinutes, input.variation].join('::'));
-  const rotate = (items, start) => items.map((_, index) => items[(start + index) % items.length]);
-  const ordered = [...rotate(pool, hash % pool.length), ...rotate(offlineMotionBank, hash % offlineMotionBank.length)];
-  const picked = ordered.filter((item, index) => ordered.indexOf(item) === index).slice(0, 2);
-  const difficultyShift = input.challenge === 'gentle' ? -1 : input.challenge === 'stretch' ? 1 : 0;
-  const researchShift = input.prepMinutes <= 15 ? -1 : input.prepMinutes >= 60 ? 1 : 0;
-  return picked.map((item, index) => {
-    const base = 2 + ((hash >> (index * 3 + 1)) % 3);
-    const difficultyFactors = {
-      conceptual: clampMotionFactor(base + difficultyShift),
-      research: clampMotionFactor(base + difficultyShift + researchShift),
-      argument: clampMotionFactor(base + 1 + difficultyShift),
-      stakeholders: clampMotionFactor(base),
-      rebuttal: clampMotionFactor(base + 1),
-      context: clampMotionFactor(base),
-    };
-    const skills = [...new Set([...input.skills, ...item.skills])].slice(0, 3);
-    return {
-      id: `offline-${index + 1}-${hash.toString(16)}`,
-      wording: item.wording,
-      category: item.category,
-      format: input.format || item.format,
-      researchDemand: difficultyFactors.research >= 4 ? 'high' : difficultyFactors.research <= 2 ? 'low' : 'moderate',
-      difficultyFactors,
-      backgroundContext: item.context,
-      stakeholders: item.stakeholders,
-      skillNames: skills.slice(0, 3),
-      rationale: [
-        input.categories.length ? `matches your ${item.category.toLowerCase()} interest` : `a ${item.category.toLowerCase()} prompt to explore`,
-        `${input.prepMinutes}-minute ${input.challenge} practice`,
-        skills.length ? `builds ${skills.slice(0, 2).join(' and ')}` : '',
-        input.seed ? `inspired by “${input.seed.slice(0, 60)}”` : '',
-      ].filter(Boolean).join(' · ') + '.',
-    };
-  });
+  // Combinatorial synthesis: fresh wording every time, never a replayed catalog.
+  return synthesizeMotionSet(input, 2);
 }
 
 async function askGemini({ systemInstruction, conversation, maxTokens = 900, unavailableMessage }) {

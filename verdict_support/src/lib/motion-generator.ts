@@ -24,6 +24,16 @@ export type GeneratedMotion = {
 
 export const MOTION_FACTOR_KEYS: MotionFactorKey[] = ['conceptual', 'research', 'argument', 'stakeholders', 'rebuttal', 'context'];
 
+/**
+ * Curated legacy prompts are reference material, not the default practice
+ * feed. Anything sourced from the curated catalog is routed to the opt-in
+ * Reference Archive and kept out of recommendations and generators.
+ */
+export function isReferenceArchiveMotion(motion: { source_name?: string | null }): boolean {
+  const source = String(motion?.source_name ?? '').toLocaleLowerCase();
+  return source.includes('curated') || source.includes('reference archive');
+}
+
 export const MOTION_FACTOR_LABELS: Record<MotionFactorKey, string> = {
   conceptual: 'Concepts',
   research: 'Research',

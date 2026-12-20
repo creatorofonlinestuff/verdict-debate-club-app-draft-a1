@@ -7,13 +7,18 @@ for the cloud path, and Python/Go helper runtimes.
 ## Layout
 
 - `src/` - frontend: `lib/` pure engines (aggregation, assessment, flow, greeting, guest, motion generator, board framework), `components/` views, `styles/` layered CSS.
+  - `src/styles/papertrail.css` is the single visual skin (Papertrail · TEA design language). The legacy `src/styles.css` and `src/comfort.css` are gone; add new rules to the layered files, never a second legacy sheet.
+  - `src/lib/arena.ts`, `src/lib/dung.ts` - live-arena formats, floor clock, Glicko-2 standings and Dung grounded/preferred extensions.
+  - `src/lib/dossier.ts` - evidence dossier helpers (YouTube parsing, balanced briefs, excerpt-to-card forging).
+  - `src/lib/client-rbac.ts` - offline RBAC sandbox persisted through `resilientStorage` with an outbox.
+  - `src/components/Arena.tsx` serves the standalone `/arena/:roomCode` route (resolved in `src/main.tsx`).
 - `server.mjs` - local dev server (SQLite + Vite middleware). Refuses to start when `VERCEL` is set.
 - `api/index.ts` - Vercel serverless entry; routing and handlers in `api/_lib/routes.ts` (`core.ts` router, `supabase.ts` auth/DB, `ai.ts` providers, `engines.ts` Go client + TS fallback).
 - `api/py/debate_analyzer.py` - native Vercel Python function (stdlib only; see `api/py/requirements.txt`).
 - `api/go/ballot-engine.go`, `api/go/fingerprint-score.go` - Vercel Go functions (self-contained).
 - `go-engine/` - canonical Go package with tests (keep `api/go/*.go` in sync).
 - `python/` - local Python helpers: AI gateway with encrypted audit, model fit, nuance analyzer, corpus ingestion.
-- `shared/` - pure JS rules shared by server, api and tests: `rbac.js`, `guest-guard.js`, `debate-formats.js`, `round-integrity.js`, `motion-vault.mjs`.
+- `shared/` - pure JS rules shared by server, api and tests: `rbac.js`, `guest-guard.js`, `debate-formats.js`, `round-integrity.js`, `motion-vault.mjs`, `motion-synthesis.mjs` (combinatorial motion generator used by the keyless fallbacks).
 - `supabase/migrations/` - Postgres schema + RLS (apply in timestamp order).
 - `tests/` - Node test suite. `python_tests/` - Python analyzer tests.
 

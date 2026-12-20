@@ -1,0 +1,427 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ARENA_FORMAT_IDS, arenaFormats, arenaStandings, bellsBetween, formatClock, getArenaFormat, isProtectedWindow,
+  protectedSecondsLeft, roomCodeFromPath, totalFloorSeconds, updateArenaRatings, type ArenaResult, type ArenaSegment,
+  type BellKind,
+} from '../lib/arena';
+import { argumentStatuses, groundedExtension, normalizeFramework, preferredExtensions } from '../lib/dung';
+import { ResilientStorage } from '../lib/resilientStorage';
+
+type GraphArgument = { id: string; side: 'proposition' | 'opposition' | 'neutral' };
+type ArenaTeam = { id: string; name: string };
+type PersistedArena = {
+  formatId: string;
+  customSegments: ArenaSegment[];
+  teams: ArenaTeam[];
+  results: ArenaResult[];
+  graphArguments: GraphArgument[];
+  attacks: [string, string][];
+  transcript: string;
+};
+
+type SpeechRecognitionLike = {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onresult: ((event: { resultIndex: number; results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+};
+
+type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
+
+function recognitionConstructor(): SpeechRecognitionConstructor | null {
+  const scope = window as unknown as { SpeechRecognition?: SpeechRecognitionConstructor; webkitSpeechRecognition?: SpeechRecognitionConstructor };
+  return scope.SpeechRecognition ?? scope.webkitSpeechRecognition ?? null;
+}
+
+const defaultTeams: ArenaTeam[] = [
+  { id: 'government', name: 'Government' },
+  { id: 'opposition', name: 'Opposition' },
+];
+
+const defaultGraph: GraphArgument[] = [
+  { id: 'Mandate protects the vulnerable', side: 'proposition' },
+  { id: 'Costs fall on small actors', side: 'opposition' },
+  { id: 'Enforcement is uneven', side: 'opposition' },
+];
+
+const storage = new ResilientStorage({ namespace: 'verdict-arena', schemaVersion: 1 });
+const demoRoomFallback = 'DEMO-ROOM';
+
+function initialRoomCode(): string {
+  return roomCodeFromPath(window.location.pathname) ?? demoRoomFallback;
+}
+
+export function Arena() {
+  const roomCode = useMemo(initialRoomCode, []);
+  const [formatId, setFormatId] = useState('wsdc');
+  const [customSegments, setCustomSegments] = useState<ArenaSegment[]>(getArenaFormat('custom').segments);
+  const [segmentIndex, setSegmentIndex] = useState(0);
+  const [remaining, setRemaining] = useState(() => getArenaFormat('wsdc').segments[0].durationSeconds);
+  const [running, setRunning] = useState(false);
+  const [poiName, setPoiName] = useState('');
+  const [pois, setPois] = useState<{ id: string; name: string; at: number }[]>([]);
+  const [acceptedPoi, setAcceptedPoi] = useState('');
+  const [transcript, setTranscript] = useState('');
+  const [interim, setInterim] = useState('');
+  const [listening, setListening] = useState(false);
+  const [speechError, setSpeechError] = useState('');
+  const [graphArguments, setGraphArguments] = useState<GraphArgument[]>(defaultGraph);
+  const [attacks, setAttacks] = useState<[string, string][]>([['Costs fall on small actors', 'Mandate protects the vulnerable']]);
+  const [newArgument, setNewArgument] = useState('');
+  const [newArgumentSide, setNewArgumentSide] = useState<GraphArgument['side']>('proposition');
+  const [attackFrom, setAttackFrom] = useState('');
+  const [attackTo, setAttackTo] = useState('');
+  const [teams, setTeams] = useState<ArenaTeam[]>(defaultTeams);
+  const [teamName, setTeamName] = useState('');
+  const [resultTeamA, setResultTeamA] = useState('government');
+  const [resultTeamB, setResultTeamB] = useState('opposition');
+  const [resultWinner, setResultWinner] = useState<'A' | 'B' | 'draw'>('A');
+  const [results, setResults] = useState<ArenaResult[]>([]);
+  const [copied, setCopied] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const audioRef = useRef<AudioContext | null>(null);
+  const remainingRef = useRef(remaining);
+  const segmentIndexRef = useRef(segmentIndex);
+  const segmentsRef = useRef<ArenaSegment[]>([]);
+
+  const activeFormat = useMemo(() => {
+    const base = getArenaFormat(formatId);
+    return formatId === 'custom' ? { ...base, segments: customSegments } : base;
+  }, [formatId, customSegments]);
+  const segments = activeFormat.segments;
+  const segment = segments[Math.min(segmentIndex, segments.length - 1)];
+  const poiOpen = Boolean(segment?.poiAllowed) && !isProtectedWindow(segment, remaining) && remaining > (segment?.poiCloseBeforeEndSeconds ?? 0);
+
+  const framework = useMemo(() => normalizeFramework({ arguments: graphArguments.map(item => item.id), attacks }), [graphArguments, attacks]);
+  const statuses = useMemo(() => argumentStatuses(framework), [framework]);
+  const preferred = useMemo(() => preferredExtensions(framework), [framework]);
+  const grounded = useMemo(() => groundedExtension(framework), [framework]);
+
+  const ratings = useMemo(() => updateArenaRatings({}, results), [results]);
+  const standings = useMemo(() => arenaStandings(teams, results, ratings), [teams, results, ratings]);
+
+  const graphPositions = useMemo(() => graphArguments.map((argument, index) => {
+    const angle = (index / Math.max(1, graphArguments.length)) * Math.PI * 2 - Math.PI / 2;
+    return { ...argument, x: 280 + Math.cos(angle) * 180, y: 190 + Math.sin(angle) * 130 };
+  }), [graphArguments]);
+
+  useEffect(() => { remainingRef.current = remaining; }, [remaining]);
+  useEffect(() => { segmentIndexRef.current = segmentIndex; }, [segmentIndex]);
+  useEffect(() => { segmentsRef.current = segments; }, [segments]);
+
+  // Restore a saved room, then keep it saved.
+  useEffect(() => {
+    const saved = storage.read<Partial<PersistedArena>>(roomCode, {}).data;
+    if (saved.formatId && ARENA_FORMAT_IDS.includes(saved.formatId as typeof ARENA_FORMAT_IDS[number])) {
+      setFormatId(saved.formatId);
+      const restoredSegments = saved.formatId === 'custom' && Array.isArray(saved.customSegments) && saved.customSegments.length
+        ? saved.customSegments
+        : getArenaFormat(saved.formatId).segments;
+      setRemaining(restoredSegments[0]?.durationSeconds ?? 300);
+      setSegmentIndex(0);
+    }
+    if (Array.isArray(saved.customSegments) && saved.customSegments.length) setCustomSegments(saved.customSegments.filter(item => item && typeof item.name === 'string' && Number(item.durationSeconds) > 0));
+    if (Array.isArray(saved.teams) && saved.teams.length) setTeams(saved.teams.filter(item => item && typeof item.id === 'string' && typeof item.name === 'string').slice(0, 12));
+    if (Array.isArray(saved.results)) setResults(saved.results.filter(item => item && typeof item.teamA === 'string' && typeof item.teamB === 'string').slice(0, 60));
+    if (Array.isArray(saved.graphArguments) && saved.graphArguments.length) setGraphArguments(saved.graphArguments.filter(item => item && typeof item.id === 'string').slice(0, 40));
+    if (Array.isArray(saved.attacks)) setAttacks(saved.attacks.filter(pair => Array.isArray(pair) && pair.length === 2).slice(0, 160));
+    if (typeof saved.transcript === 'string') setTranscript(saved.transcript.slice(0, 100_000));
+    setLoaded(true);
+  }, [roomCode]);
+
+  useEffect(() => {
+    if (!loaded) return;
+    const payload: PersistedArena = { formatId, customSegments, teams, results, graphArguments, attacks, transcript };
+    storage.write(roomCode, payload);
+  }, [loaded, roomCode, formatId, customSegments, teams, results, graphArguments, attacks, transcript]);
+
+  const ring = useCallback((kind: BellKind) => {
+    try {
+      const Constructor = window.AudioContext;
+      if (!Constructor) return;
+      const context = audioRef.current ?? new Constructor();
+      audioRef.current = context;
+      if (context.state === 'suspended') void context.resume();
+      const count = kind === 'one-minute' ? 2 : kind === 'time' ? 3 : 1;
+      const frequency = kind === 'grace' ? 340 : kind === 'protected-end' ? 660 : 880;
+      for (let index = 0; index < count; index += 1) {
+        const start = context.currentTime + index * 0.3;
+        const oscillator = context.createOscillator();
+        const gain = context.createGain();
+        oscillator.type = 'sine';
+        oscillator.frequency.value = frequency;
+        gain.gain.setValueAtTime(0.0001, start);
+        gain.gain.exponentialRampToValueAtTime(0.24, start + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.26);
+        oscillator.connect(gain);
+        gain.connect(context.destination);
+        oscillator.start(start);
+        oscillator.stop(start + 0.28);
+      }
+    } catch { /* audio is a nice-to-have */ }
+  }, []);
+
+  // One-second floor clock. Refs keep the interval stable and the bell side
+  // effects out of the state updater (StrictMode-safe).
+  useEffect(() => {
+    if (!running) return;
+    const id = window.setInterval(() => {
+      const previous = remainingRef.current;
+      const next = previous - 1;
+      const activeSegment = segmentsRef.current[segmentIndexRef.current];
+      if (activeSegment) for (const bell of bellsBetween(activeSegment, previous, next)) ring(bell);
+      remainingRef.current = next;
+      setRemaining(next);
+      if (next <= -60) setRunning(false);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [running, ring]);
+
+  useEffect(() => () => {
+    try { recognitionRef.current?.stop(); } catch { /* already stopped */ }
+  }, []);
+
+  function selectSegment(index: number) {
+    const next = Math.max(0, Math.min(segments.length - 1, index));
+    setSegmentIndex(next);
+    setRemaining(segments[next]?.durationSeconds ?? 300);
+    setRunning(false);
+  }
+
+  function resetSegment() {
+    setRemaining(segment?.durationSeconds ?? 300);
+    setRunning(false);
+  }
+
+  function raisePoi() {
+    const name = poiName.trim().slice(0, 60);
+    if (!name) return;
+    setPois(current => [...current, { id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, name, at: Date.now() }]);
+    setPoiName('');
+    ring('protected-end');
+  }
+
+  function buzz() {
+    ring('time');
+  }
+
+  function startListening() {
+    setSpeechError('');
+    if (listening) { recognitionRef.current?.stop(); setListening(false); return; }
+    const Constructor = recognitionConstructor();
+    if (!Constructor) { setSpeechError('Live transcription needs a browser with the Web Speech API (Chrome or Edge).'); return; }
+    const recognition = new Constructor();
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.lang = 'en-US';
+    recognition.onresult = event => {
+      let finalText = '';
+      let interimText = '';
+      for (let index = event.resultIndex; index < event.results.length; index += 1) {
+        const result = event.results[index];
+        const text = result[0]?.transcript ?? '';
+        if (result.isFinal) finalText += text;
+        else interimText += text;
+      }
+      if (finalText) setTranscript(current => `${current}${current ? ' ' : ''}${finalText.trim()}`.slice(-100_000));
+      setInterim(interimText);
+    };
+    recognition.onerror = () => { setSpeechError('The microphone could not be used. Check browser permission and try again.'); setListening(false); };
+    recognition.onend = () => { setListening(false); setInterim(''); };
+    recognitionRef.current = recognition;
+    try { recognition.start(); setListening(true); } catch { setSpeechError('Transcription could not start. Try again in a moment.'); }
+  }
+
+  function addGraphArgument() {
+    const id = newArgument.trim().slice(0, 120);
+    if (!id || graphArguments.some(item => item.id === id)) return;
+    setGraphArguments(current => [...current, { id, side: newArgumentSide }]);
+    setNewArgument('');
+  }
+
+  function addAttack() {
+    if (!attackFrom || !attackTo || attackFrom === attackTo) return;
+    setAttacks(current => current.some(([from, to]) => from === attackFrom && to === attackTo) ? current : [...current, [attackFrom, attackTo]]);
+  }
+
+  function addTeam() {
+    const name = teamName.trim().slice(0, 60);
+    if (!name) return;
+    const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `team-${teams.length + 1}`;
+    if (teams.some(team => team.id === id)) return;
+    setTeams(current => [...current, { id, name }]);
+    setTeamName('');
+  }
+
+  function addResult() {
+    if (!resultTeamA || !resultTeamB || resultTeamA === resultTeamB) return;
+    setResults(current => [...current, { round: current.length + 1, teamA: resultTeamA, teamB: resultTeamB, winner: resultWinner }]);
+  }
+
+  async function copyRoomLink() {
+    const link = `${window.location.origin}/arena/${roomCode}`;
+    try { await navigator.clipboard?.writeText(link); setCopied(true); window.setTimeout(() => setCopied(false), 1800); } catch { setCopied(false); }
+  }
+
+  const nodeRadius = 30;
+  const edge = (from: { x: number; y: number }, to: { x: number; y: number }) => {
+    const angle = Math.atan2(to.y - from.y, to.x - from.x);
+    return {
+      x1: from.x + Math.cos(angle) * nodeRadius, y1: from.y + Math.sin(angle) * nodeRadius,
+      x2: to.x - Math.cos(angle) * (nodeRadius + 8), y2: to.y - Math.sin(angle) * (nodeRadius + 8),
+    };
+  };
+
+  return <div className="arena-shell">
+    <header className="arena-topbar">
+      <a className="arena-brand" href="/"><span className="mini-glyph">V</span><span>Verdict Arena<small>ROOM {roomCode}</small></span></a>
+      <div className="arena-topbar-actions">
+        <label className="filter-control"><span>Format</span><select value={formatId} onChange={event => { const next = event.target.value; setFormatId(next); setSegmentIndex(0); const nextSegments = next === 'custom' ? customSegments : getArenaFormat(next).segments; setRemaining(nextSegments[0]?.durationSeconds ?? 300); setRunning(false); }}>{arenaFormats().map(format => <option key={format.id} value={format.id}>{format.name}</option>)}</select></label>
+        <button className="button secondary" onClick={() => void copyRoomLink()}>{copied ? 'Link copied' : 'Copy room link'}</button>
+      </div>
+    </header>
+
+    <main className="arena-main">
+      <section className="arena-hero">
+        <div>
+          <p className="eyebrow">LIVE DEBATE ARENA</p>
+          <h1>{activeFormat.name}</h1>
+          <p>{activeFormat.description} · {segments.length} speeches · {formatClock(totalFloorSeconds(activeFormat))} floor time.</p>
+        </div>
+        <div className="arena-hero-badges">
+          <span className="arena-badge">Room {roomCode}</span>
+          <span className="arena-badge">{activeFormat.teams} teams</span>
+          <span className="arena-badge">{activeFormat.speakersPerTeam} speakers a side</span>
+        </div>
+      </section>
+
+      <div className="arena-grid">
+        <section className="arena-panel arena-clock-panel" aria-labelledby="arenaClockTitle">
+          <div className="surface-heading"><div><p className="eyebrow">FLOOR TIMER</p><h2 id="arenaClockTitle">{segmentIndex + 1} of {segments.length} · {segment?.name}</h2><p>{segment?.description}</p></div>
+            <span className={`arena-phase ${running ? 'live' : 'paused'}`}>{running ? 'LIVE' : 'PAUSED'}</span>
+          </div>
+          <div className={`arena-clock ${remaining <= 0 ? 'overtime' : isProtectedWindow(segment, remaining) ? 'protected' : ''}`}>
+            <b>{formatClock(remaining)}</b>
+            <div className="arena-clock-bar" aria-hidden="true"><i style={{ width: `${Math.min(100, Math.max(0, (1 - remaining / Math.max(1, segment?.durationSeconds ?? 1)) * 100))}%` }} /></div>
+            <div className="arena-clock-meta">
+              <span>{remaining > 0 ? `${formatClock(remaining)} left` : `${formatClock(-remaining)} over time`}</span>
+              {segment?.poiAllowed && <span className={poiOpen ? 'open' : 'closed'}>{poiOpen ? 'Points of information open' : 'Protected / closed for POIs'}</span>}
+              {Boolean(segment?.protectedTimeSeconds) && <span>Protected: {protectedSecondsLeft(segment, remaining)}s</span>}
+            </div>
+          </div>
+          <div className="arena-clock-controls">
+            <button className="button primary" onClick={() => setRunning(value => !value)}>{running ? 'Pause floor' : 'Start floor'}</button>
+            <button className="button secondary" onClick={resetSegment}>Reset speech</button>
+            <button className="button secondary" onClick={() => selectSegment(segmentIndex + 1)} disabled={segmentIndex >= segments.length - 1}>Next speech</button>
+            <button className="quiet-link" onClick={() => selectSegment(segmentIndex - 1)} disabled={segmentIndex === 0}>Previous</button>
+          </div>
+          <div className="arena-segment-strip" role="tablist" aria-label="Speeches">
+            {segments.map((item, index) => <button key={`${item.name}-${index}`} type="button" role="tab" aria-selected={index === segmentIndex} className={index === segmentIndex ? 'current' : ''} onClick={() => selectSegment(index)} title={item.name}>{index + 1}<small>{formatClock(item.durationSeconds)}</small></button>)}
+          </div>
+        </section>
+
+        <section className="arena-panel arena-poi-panel" aria-labelledby="arenaPoiTitle">
+          <div className="surface-heading"><div><p className="eyebrow">POI &amp; CROSSFIRE</p><h2 id="arenaPoiTitle">Raise-hand buzzer</h2><p>{poiOpen ? 'A point of information may be offered now.' : 'Hands wait until protected time ends.'}</p></div>
+            <button className="arena-buzz" onClick={buzz} aria-label="Sound the crossfire buzzer">Buzz</button>
+          </div>
+          <form className="arena-inline-form" onSubmit={event => { event.preventDefault(); raisePoi(); }}>
+            <input value={poiName} onChange={event => setPoiName(event.target.value)} placeholder="Speaker offering a POI" maxLength={60} aria-label="Speaker offering a point of information" />
+            <button className="button secondary" type="submit" disabled={!poiName.trim() || !poiOpen}>Raise hand</button>
+          </form>
+          {acceptedPoi && <div className="arena-accepted-poi"><span>Accepted</span><b>{acceptedPoi}</b><button className="quiet-link" onClick={() => setAcceptedPoi('')}>Clear</button></div>}
+          <div className="arena-poi-list">
+            {pois.length ? pois.map(poi => <article key={poi.id}>
+              <div><b>{poi.name}</b><small>{new Date(poi.at).toLocaleTimeString()}</small></div>
+              <div className="arena-poi-actions"><button className="button secondary" onClick={() => { setAcceptedPoi(poi.name); setPois(current => current.filter(item => item.id !== poi.id)); }}>Accept</button><button className="quiet-link" onClick={() => setPois(current => current.filter(item => item.id !== poi.id))}>Decline</button></div>
+            </article>) : <p className="arena-empty">No hands raised.</p>}
+          </div>
+        </section>
+
+        <section className="arena-panel arena-transcript-panel" aria-labelledby="arenaTranscriptTitle">
+          <div className="surface-heading"><div><p className="eyebrow">WEB SPEECH TRANSCRIPTION</p><h2 id="arenaTranscriptTitle">Live transcript</h2><p>Speech-to-text runs in your browser. Nothing is uploaded.</p></div>
+            <button className={`button ${listening ? 'secondary' : 'primary'}`} onClick={startListening}>{listening ? 'Stop listening' : 'Start listening'}</button>
+          </div>
+          {speechError && <div className="notice-message info" role="status">{speechError}</div>}
+          <textarea className="arena-transcript" value={transcript} onChange={event => setTranscript(event.target.value)} rows={7} placeholder="The transcript appears here as you speak, and you can edit it." aria-label="Live transcript" />
+          {interim && <p className="arena-interim"><i>{interim}</i></p>}
+          <div className="arena-transcript-footer"><span>{transcript.trim() ? `${transcript.trim().split(/\s+/).length} words` : 'No words yet'}</span>{transcript && <button className="quiet-link" onClick={() => setTranscript('')}>Clear transcript</button>}</div>
+        </section>
+
+        <section className="arena-panel arena-graph-panel" aria-labelledby="arenaGraphTitle">
+          <div className="surface-heading"><div><p className="eyebrow">DUNG ARGUMENTATION GRAPH</p><h2 id="arenaGraphTitle">Argument map</h2><p>Grounded extension: {grounded.length ? grounded.join(', ') : 'none (every argument is contested)'} · {preferred.length} preferred extension{preferred.length === 1 ? '' : 's'}.</p></div></div>
+          <div className="arena-graph-canvas">
+            <svg viewBox="0 0 560 380" role="img" aria-label="Argumentation graph">
+              <defs><marker id="arena-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" /></marker></defs>
+              {attacks.map(([from, to]) => {
+                const source = graphPositions.find(item => item.id === from);
+                const target = graphPositions.find(item => item.id === to);
+                if (!source || !target) return null;
+                const line = edge(source, target);
+                return <line key={`${from}->${to}`} x1={line.x1} y1={line.y1} x2={line.x2} y2={line.y2} markerEnd="url(#arena-arrow)" className="arena-attack-line" />;
+              })}
+              {graphPositions.map(node => <g key={node.id} className={`arena-node ${statuses[node.id] ?? 'undecided'} ${node.side}`} transform={`translate(${node.x} ${node.y})`}>
+                <circle r={nodeRadius} />
+                <text textAnchor="middle" dy="-2">{node.id.slice(0, 18)}</text>
+                <text textAnchor="middle" dy="10" className="arena-node-status">{(statuses[node.id] ?? 'undecided').toUpperCase()}</text>
+              </g>)}
+            </svg>
+          </div>
+          <div className="arena-graph-forms">
+            <form className="arena-inline-form" onSubmit={event => { event.preventDefault(); addGraphArgument(); }}>
+              <input value={newArgument} onChange={event => setNewArgument(event.target.value)} placeholder="New argument" maxLength={120} aria-label="New argument" />
+              <select value={newArgumentSide} onChange={event => setNewArgumentSide(event.target.value as GraphArgument['side'])} aria-label="Argument side"><option value="proposition">Proposition</option><option value="opposition">Opposition</option><option value="neutral">Neutral</option></select>
+              <button className="button secondary" type="submit" disabled={!newArgument.trim()}>Add</button>
+            </form>
+            <form className="arena-inline-form" onSubmit={event => { event.preventDefault(); addAttack(); }}>
+              <select value={attackFrom} onChange={event => setAttackFrom(event.target.value)} aria-label="Attacking argument"><option value="">Attacks from…</option>{graphArguments.map(item => <option key={item.id} value={item.id}>{item.id}</option>)}</select>
+              <select value={attackTo} onChange={event => setAttackTo(event.target.value)} aria-label="Attacked argument"><option value="">Attacks…</option>{graphArguments.map(item => <option key={item.id} value={item.id}>{item.id}</option>)}</select>
+              <button className="button secondary" type="submit" disabled={!attackFrom || !attackTo || attackFrom === attackTo}>Add attack</button>
+            </form>
+          </div>
+          {attacks.length > 0 && <div className="arena-attack-list">{attacks.map(([from, to]) => <span key={`${from}->${to}`}>{from} → {to}<button type="button" onClick={() => setAttacks(current => current.filter(pair => !(pair[0] === from && pair[1] === to)))} aria-label={`Remove attack ${from} to ${to}`}>×</button></span>)}</div>}
+        </section>
+
+        <section className="arena-panel arena-standings-panel" aria-labelledby="arenaStandingsTitle">
+          <div className="surface-heading"><div><p className="eyebrow">GLICKO-2 TOURNAMENT STANDINGS</p><h2 id="arenaStandingsTitle">Room standings</h2><p>Ratings update after every result; deviations shrink as evidence accumulates.</p></div></div>
+          <div className="arena-standings-table" role="table" aria-label="Standings">
+            <div className="arena-standings-row head" role="row"><span>Team</span><span>P</span><span>W-D-L</span><span>Pts</span><span>Rating ± RD</span></div>
+            {standings.map(row => <div className="arena-standings-row" key={row.team} role="row"><span>{row.name}</span><span>{row.played}</span><span>{row.wins}-{row.draws}-{row.losses}</span><span>{row.points}</span><span>{Math.round(row.rating)} ± {Math.round(row.deviation)}</span></div>)}
+          </div>
+          <form className="arena-result-form" onSubmit={event => { event.preventDefault(); addResult(); }}>
+            <select value={resultTeamA} onChange={event => setResultTeamA(event.target.value)} aria-label="First team">{teams.map(team => <option key={team.id} value={team.id}>{team.name}</option>)}</select>
+            <select value={resultWinner} onChange={event => setResultWinner(event.target.value as typeof resultWinner)} aria-label="Winner"><option value="A">First team wins</option><option value="B">Second team wins</option><option value="draw">Draw</option></select>
+            <select value={resultTeamB} onChange={event => setResultTeamB(event.target.value)} aria-label="Second team">{teams.map(team => <option key={team.id} value={team.id}>{team.name}</option>)}</select>
+            <button className="button secondary" type="submit" disabled={resultTeamA === resultTeamB}>Record result</button>
+          </form>
+          {results.length > 0 && <div className="arena-result-list">{results.map((result, index) => <span key={`${result.round}-${index}`}>R{result.round}: {result.teamA} vs {result.teamB} · {result.winner === 'draw' ? 'draw' : `${result.winner === 'A' ? result.teamA : result.teamB} won`}<button type="button" onClick={() => setResults(current => current.filter((_, position) => position !== index))} aria-label="Remove result">×</button></span>)}</div>}
+          <form className="arena-inline-form" onSubmit={event => { event.preventDefault(); addTeam(); }}>
+            <input value={teamName} onChange={event => setTeamName(event.target.value)} placeholder="Add a team name" maxLength={60} aria-label="New team name" />
+            <button className="button secondary" type="submit" disabled={!teamName.trim()}>Add team</button>
+          </form>
+        </section>
+
+        {formatId === 'custom' && <section className="arena-panel arena-setup-panel" aria-labelledby="arenaSetupTitle">
+          <div className="surface-heading"><div><p className="eyebrow">CUSTOM FORMAT</p><h2 id="arenaSetupTitle">Your speech line-up</h2><p>Name each speech and set its length in seconds. Protected time keeps the opening POI-free.</p></div></div>
+          <div className="arena-custom-segments">
+            {customSegments.map((item, index) => <div className="arena-custom-segment" key={index}>
+              <input value={item.name} onChange={event => setCustomSegments(current => current.map((entry, position) => position === index ? { ...entry, name: event.target.value } : entry))} aria-label={`Speech ${index + 1} name`} />
+              <input type="number" min={30} max={7200} value={item.durationSeconds} onChange={event => setCustomSegments(current => current.map((entry, position) => position === index ? { ...entry, durationSeconds: Math.max(30, Number(event.target.value) || 30) } : entry))} aria-label={`Speech ${index + 1} seconds`} />
+              <input type="number" min={0} max={600} value={item.protectedTimeSeconds} onChange={event => setCustomSegments(current => current.map((entry, position) => position === index ? { ...entry, protectedTimeSeconds: Math.max(0, Number(event.target.value) || 0) } : entry))} aria-label={`Speech ${index + 1} protected seconds`} />
+              <label className="arena-check"><input type="checkbox" checked={item.poiAllowed} onChange={event => setCustomSegments(current => current.map((entry, position) => position === index ? { ...entry, poiAllowed: event.target.checked } : entry))} />POIs</label>
+              <button type="button" className="quiet-link" disabled={customSegments.length <= 1} onClick={() => setCustomSegments(current => current.filter((_, position) => position !== index))}>Remove</button>
+            </div>)}
+          </div>
+          <button className="button secondary" onClick={() => setCustomSegments(current => [...current, { name: `Speech ${current.length + 1}`, durationSeconds: 300, protectedTimeSeconds: 0, poiAllowed: false, poiCloseBeforeEndSeconds: 0 }])}>＋ Add speech</button>
+        </section>}
+      </div>
+
+      <footer className="arena-footer"><span>Room {roomCode} · saved in this browser</span><span>Verdict Arena · timer, POI, transcript, Dung graph and Glicko-2 in one room</span></footer>
+    </main>
+  </div>;
+}

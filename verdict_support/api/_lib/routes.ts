@@ -1,6 +1,7 @@
 ﻿import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { canManageTarget, hasPermission, normalizeAdminRole, parsePermissions, SUB_ADMIN_PERMISSIONS } from '../../shared/rbac.js';
+import { synthesizeMotionSet } from '../../shared/motion-synthesis.mjs';
 import { appealAllowance, evaluateGuestCap, normalizeAppealDecision, normalizeGuestCap, offlineAppealDecision } from '../../shared/guest-guard.js';
 import {
   bearerToken, clientIp, envValue, errorJson, json, limitRequest, matchRoute,
@@ -418,50 +419,17 @@ function normalizeQuestionDrafts(raw: unknown): Record<string, unknown>[] {
 // content from deterministic heuristics, so a user-facing AI action never
 // ends in a 503. Labelled `offline: true` and never presented as model output.
 
-function seedNumber(value: string): number {
-  let hash = 2166136261;
-  for (let index = 0; index < value.length; index += 1) {
-    hash ^= value.charCodeAt(index);
-    hash = Math.imul(hash, 16777619);
-  }
-  return Math.abs(hash >>> 0);
-}
-
-const OFFLINE_MOTION_BANK = [
-  { category: 'Education', wording: 'This House would replace graded homework with optional practice sets.', context: 'Weigh independent practice against unequal support at home and teacher workload.', stakeholders: ['students', 'families', 'teachers'], skills: ['argument', 'analysis'] },
-  { category: 'Technology', wording: 'This House would require AI assistants used in schools to show their sources when asked.', context: 'Balance transparency and trust with privacy, accuracy limits and the burden on schools.', stakeholders: ['students', 'teachers', 'technology providers'], skills: ['evidence', 'questioning'] },
-  { category: 'Climate and energy', wording: 'This House would make public transport free for students during school hours.', context: 'Weigh access and emissions against public spending and service quality.', stakeholders: ['students', 'families', 'transport workers'], skills: ['evidence', 'analysis'] },
-  { category: 'Public policy', wording: 'This House would give residents a direct say over a share of the local budget.', context: 'Consider participation and trust alongside expertise and turnout gaps.', stakeholders: ['residents', 'local government', 'community groups'], skills: ['argument', 'strategy'] },
-  { category: 'Media and culture', wording: 'This House would require clear labels on AI-generated images and audio shared online.', context: 'Balance informed audiences with detection limits and free expression.', stakeholders: ['audiences', 'creators', 'platforms'], skills: ['evidence', 'analysis'] },
-  { category: 'Ethics and rights', wording: 'This House would give workers a legal right to ignore work messages after hours.', context: 'Consider wellbeing and boundaries alongside flexibility and service roles.', stakeholders: ['workers', 'employers', 'customers'], skills: ['stakeholders', 'rebuttal'] },
-];
-
 function offlineMotions(form: Record<string, unknown>): Record<string, unknown>[] {
   const preferences = form.preferences && typeof form.preferences === 'object' ? form.preferences as Record<string, unknown> : {};
-  const categories = Array.isArray(preferences.categories) ? preferences.categories.map(value => cleanText(value, 60)) : [];
-  const skills = Array.isArray(preferences.skills) ? preferences.skills.map(value => cleanText(value, 80)).filter(Boolean) : [];
-  const challenge = ['gentle', 'balanced', 'stretch'].includes(String(preferences.challenge)) ? String(preferences.challenge) : 'balanced';
-  const matching = OFFLINE_MOTION_BANK.filter(item => categories.includes(item.category));
-  const pool = matching.length ? matching : OFFLINE_MOTION_BANK;
-  const offset = seedNumber(`${cleanText(form.seed, 280)}:${challenge}:${pool.length}`) % OFFLINE_MOTION_BANK.length;
-  const rotate = (items: typeof OFFLINE_MOTION_BANK, start: number) => items.map((_, index) => items[(start + index) % items.length]);
-  const ordered = [...rotate(pool, offset), ...rotate(OFFLINE_MOTION_BANK, offset)];
-  const picked = ordered.filter((item, index) => ordered.indexOf(item) === index).slice(0, 2);
-  const base = challenge === 'gentle' ? 2 : challenge === 'stretch' ? 4 : 3;
-  return picked.map((item, index) => {
-    return {
-      id: `offline-${index + 1}`,
-      wording: item.wording,
-      category: item.category,
-      format: cleanText(preferences.format, 60) || 'World Schools',
-      researchDemand: base >= 4 ? 'high' : base <= 2 ? 'low' : 'moderate',
-      difficultyFactors: { conceptual: base, research: base, argument: base, stakeholders: Math.max(1, base - 1), rebuttal: base, context: base },
-      backgroundContext: item.context,
-      stakeholders: item.stakeholders,
-      skillNames: skills.length ? skills.slice(0, 2) : item.skills,
-      rationale: `A ${challenge} practice prompt in ${item.category.toLowerCase()}${skills.length ? ` that exercises ${skills.slice(0, 2).join(' and ')}` : ''}. Local generator - no AI key configured.`,
-    };
-  });
+  return synthesizeMotionSet({
+    seed: cleanText(form.seed, 280),
+    variation: Number(form.variation) || 0,
+    categories: Array.isArray(preferences.categories) ? preferences.categories.map(value => cleanText(value, 60)).filter(Boolean) : [],
+    skills: Array.isArray(preferences.skills) ? preferences.skills.map(value => cleanText(value, 80)).filter(Boolean) : [],
+    format: cleanText(preferences.format, 60),
+    challenge: String(preferences.challenge ?? 'balanced'),
+    prepMinutes: Number(preferences.prepMinutes) || 30,
+  }, 2).map(motion => ({ ...motion, rationale: `${motion.rationale} Local generator - no AI key configured.` })) as Record<string, unknown>[];
 }
 
 function offlineGrade(form: Record<string, unknown>): Record<string, unknown> {

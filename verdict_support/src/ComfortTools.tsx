@@ -27,7 +27,7 @@ const paletteCatalog = parsePaletteCatalog(palettesJson);
 export function ThemePicker() {
   const [theme, setTheme] = useState<ThemeName>(() => {
     const saved = localStorage.getItem('verdict-color-theme');
-    return baseThemes.some(item => item.id === saved) ? saved as ThemeName : 'garden';
+    return baseThemes.some(item => item.id === saved) ? saved as ThemeName : 'parchment';
   });
   const [customPalettes, setCustomPalettes] = useState<PaletteDefinition[]>(() => parseStoredPalettes(localStorage.getItem(CUSTOM_PALETTES_STORAGE_KEY)));
   const [paletteId, setPaletteId] = useState<string | null>(() => localStorage.getItem(PALETTE_STORAGE_KEY));
