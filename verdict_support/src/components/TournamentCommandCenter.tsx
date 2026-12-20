@@ -1,10 +1,18 @@
 ﻿import { useMemo, useState } from 'react';
+import { CheckSquare, Gavel, Printer, Scale, ShieldCheck, Square, Trophy } from 'lucide-react';
 import { ResilientStorage } from '../lib/resilientStorage';
 import { fitBtlSideBias } from '../lib/models/btl';
 import { estimateFacets } from '../lib/models/mfrm';
 import { optimalPairings, assignSides } from '../lib/models/pairing';
+import { conservativeRating, newSkillRating, updateMultiTeamRatings, type SkillRating } from '../lib/models/ratings';
 import { newGlickoRating, glickoUpdate, type GlickoRating, type TeamStanding, type TournamentBallot } from '../lib/tournament';
 import { CalcPopover } from './CalcPopover';
+import { CryptoIntegrityPanel } from './CryptoIntegrityPanel';
+import {
+  Badge, Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList,
+  Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
+  Tabs, TabsContent, TabsList, TabsTrigger,
+} from './ui';
 import {
   ballotsToHtml, ballotsToJson, ballotsToMarkdown, calibrationToMarkdown, copyToClipboard, downloadTextFile,
   leaderboardToCsv, leaderboardToMarkdown, type ExportableBallot, type LeaderboardRow,
@@ -65,6 +73,15 @@ export function TournamentCommandCenter({ teams, standings, ballots }: {
     return ratings;
   }, [teams, ballots]);
 
+  const skill = useMemo(() => {
+    let ratings: Record<string, SkillRating> = Object.fromEntries(teams.map(team => [team.name, newSkillRating()]));
+    for (const ballot of ballots) {
+      const ranks = Array.isArray(ballot?.ranks) ? ballot.ranks.filter(Boolean) : [];
+      if (ranks.length >= 2) ratings = updateMultiTeamRatings(ratings, ranks);
+    }
+    return ratings;
+  }, [teams, ballots]);
+
   const btl = useMemo(() => fitBtlSideBias(ballots.flatMap(ballot => {
     const ranks = Array.isArray(ballot?.ranks) ? ballot.ranks.filter(Boolean) : [];
     if (ranks.length < 2) return [];
@@ -101,8 +118,20 @@ export function TournamentCommandCenter({ teams, standings, ballots }: {
 
   const boardTeams = standings?.map(row => row.name) ?? teams.map(team => team.name);
 
-  const exportBallots: ExportableBallot[] = pairing.pairings.map((teams_, pairIndex) => {
-    const sides = assignSides({ id: teams_[0], power: 0 }, { id: teams_[1], power: 0 });
+  const leaderboard = boardTeams.map(name => {
+    const rating = glicko[name] ?? newGlickoRating();
+    const skillRating = skill[name] ?? newSkillRating();
+    return { name, glicko: rating, skill: skillRating, conservative: conservativeRating(skillRating) };
+  }).sort((left, right) => right.conservative - left.conservative);
+
+  const cryptoRooms = pairing.pairings.map((pair, index) => {
+    const sides = assignSides({ id: pair[0], power: 0 }, { id: pair[1], power: 0 });
+    const judgeId = command.roomJudges[String(index + 1)] ?? '';
+    return { room: index + 1, proposition: sides.proposition, opposition: sides.opposition, judge: command.judges.find(judge => judge.id === judgeId)?.name ?? 'Unassigned' };
+  });
+
+  const exportBallots: ExportableBallot[] = pairing.pairings.map((pair, pairIndex) => {
+    const sides = assignSides({ id: pair[0], power: 0 }, { id: pair[1], power: 0 });
     const judge = command.judges.find(item => item.id === command.roomJudges[String(pairIndex + 1)]);
     return { room: pairIndex + 1, judge: judge?.name ?? 'Unassigned', round, proposition: sides.proposition, opposition: sides.opposition, scores: [], rfd: '' };
   });
@@ -113,89 +142,136 @@ export function TournamentCommandCenter({ teams, standings, ballots }: {
   });
 
   return <section className="surface tournament-command" aria-labelledby="tournamentCommandTitle">
-    <div className="surface-heading"><div><p className="eyebrow">COMMAND CENTER</p><h2 id="tournamentCommandTitle">Run the tournament, not just the table.</h2><p>Check-ins, judge assignment with conflict locks, calibrated speaker scales, Glicko-2 and side-bias audits, and printable ballots - saved in this browser.</p></div>
-      <span className="arena-badge">{checkedIn.size}/{boardTeams.length} checked in</span>
+    <div className="surface-heading"><div><p className="eyebrow">COMMAND CENTER</p><h2 id="tournamentCommandTitle">Run the tournament, not just the table.</h2><p>Check-ins, judge assignment with conflict locks, calibrated speaker scales, Glicko-2, TrueSkill and side-bias audits, sealed-motion integrity and printable ballots - saved in this browser.</p></div>
+      <Badge tone="brand"><ShieldCheck size={11} /> {checkedIn.size}/{boardTeams.length} checked in</Badge>
     </div>
 
-    <div className="command-grid">
-      <section className="command-block">
-        <h3>Check-ins</h3>
-        <div className="command-checkins">{boardTeams.map(name => <label key={name} className={`command-checkin ${checkedIn.has(name) ? 'checked' : ''}`}>
-          <input type="checkbox" checked={checkedIn.has(name)} onChange={() => toggleCheckIn(name)} />{name}
-        </label>)}</div>
-      </section>
+    <Tabs defaultValue="operations">
+      <TabsList className="command-tabs" aria-label="Command center sections">
+        <TabsTrigger value="operations"><Gavel size={12} /> Operations <small>{checkedIn.size}</small></TabsTrigger>
+        <TabsTrigger value="calibration"><Scale size={12} /> Calibration</TabsTrigger>
+        <TabsTrigger value="leaderboard"><Trophy size={12} /> Leaderboard</TabsTrigger>
+        <TabsTrigger value="integrity"><ShieldCheck size={12} /> Integrity</TabsTrigger>
+      </TabsList>
 
-      <section className="command-block">
-        <h3>Judges &amp; conflict locks</h3>
-        <form className="command-form" onSubmit={event => { event.preventDefault(); addJudge(); }}>
-          <input value={judgeName} onChange={event => setJudgeName(event.target.value)} placeholder="Judge name" maxLength={60} aria-label="Judge name" />
-          <button className="button secondary" type="submit" disabled={!judgeName.trim()}>Add judge</button>
-        </form>
-        <div className="command-judges">{command.judges.length ? command.judges.map(judge => <article key={judge.id}>
-          <header><b>{judge.name}</b><button type="button" className="quiet-link" onClick={() => commit({ ...command, judges: command.judges.filter(item => item.id !== judge.id) })}>Remove</button></header>
-          <div className="command-locks">{boardTeams.slice(0, 10).map(team => <button type="button" key={team} className={judge.lockedTeams.includes(team) ? 'locked' : ''} aria-pressed={judge.lockedTeams.includes(team)} onClick={() => toggleLock(judge.id, team)}>{team}</button>)}</div>
-        </article>) : <p className="command-empty">No judges yet.</p>}</div>
-      </section>
+      <TabsContent value="operations">
+        <div className="command-grid">
+          <section className="command-block">
+            <h3>Check-ins</h3>
+            <Command className="command-checkin-search">
+              <CommandInput placeholder="Find a team to check in…" />
+              <CommandList>
+                <CommandEmpty>No team matches that name.</CommandEmpty>
+                <CommandGroup heading={`${checkedIn.size} of ${boardTeams.length} checked in`}>
+                  {boardTeams.map(name => <CommandItem key={name} value={name} onSelect={() => toggleCheckIn(name)}>
+                    {checkedIn.has(name) ? <CheckSquare size={14} /> : <Square size={14} />}
+                    <span>{name}</span>
+                    {checkedIn.has(name) && <Badge tone="success">in</Badge>}
+                  </CommandItem>)}
+                </CommandGroup>
+              </CommandList>
+            </Command>
+          </section>
 
-      <section className="command-block">
-        <h3>Room assignment</h3>
-        <label className="field command-round">Round<input type="number" min={1} max={12} value={round} onChange={event => setRound(Math.max(1, Math.min(12, Number(event.target.value) || 1)))} /></label>
-        <div className="command-rooms">{pairing.pairings.length ? pairing.pairings.map((teams_, pairIndex) => {
-          const room = String(pairIndex + 1);
-          const judgeId = command.roomJudges[room] ?? '';
-          const conflict = judgeId ? conflictFor(pairIndex, judgeId) : null;
-          const sides = assignSides(
-            { id: teams_[0], power: 0 }, { id: teams_[1], power: 0 },
-          );
-          return <article key={room} className={`command-room ${conflict ? 'conflict' : ''}`}>
-            <header><b>Room {room}</b><span>{sides.proposition} (Prop) vs {sides.opposition} (Opp)</span></header>
-            <select value={judgeId} onChange={event => assignJudge(room, event.target.value)} aria-label={`Judge for room ${room}`}>
-              <option value="">Unassigned</option>
-              {command.judges.map(judge => <option key={judge.id} value={judge.id}>{judge.name}</option>)}
-            </select>
-            {conflict && <small className="command-conflict">{conflict}</small>}
-          </article>;
-        }) : <p className="command-empty">Tabulate standings to generate rooms.</p>}</div>
-        {pairing.bye && <p className="command-empty">Bye: {pairing.bye}</p>}
-      </section>
+          <section className="command-block">
+            <h3>Judges &amp; conflict locks</h3>
+            <form className="command-form" onSubmit={event => { event.preventDefault(); addJudge(); }}>
+              <input value={judgeName} onChange={event => setJudgeName(event.target.value)} placeholder="Judge name" maxLength={60} aria-label="Judge name" />
+              <button className="button secondary" type="submit" disabled={!judgeName.trim()}>Add judge</button>
+            </form>
+            <div className="command-judges">{command.judges.length ? command.judges.map(judge => <article key={judge.id}>
+              <header><b>{judge.name}</b><button type="button" className="quiet-link" onClick={() => commit({ ...command, judges: command.judges.filter(item => item.id !== judge.id) })}>Remove</button></header>
+              <div className="command-locks">{boardTeams.slice(0, 10).map(team => <button type="button" key={team} className={judge.lockedTeams.includes(team) ? 'locked' : ''} aria-pressed={judge.lockedTeams.includes(team)} onClick={() => toggleLock(judge.id, team)}>{team}</button>)}</div>
+            </article>) : <p className="command-empty">No judges yet.</p>}</div>
+          </section>
 
-      <section className="command-block">
-        <h3>Live tab &amp; calibration</h3>
-        <div className="command-scale" role="group" aria-label="Speaker scale">
-          <button type="button" className={command.speakerScale === 'wsdc' ? 'selected' : ''} onClick={() => commit({ ...command, speakerScale: 'wsdc' })}>WSDC 60-80</button>
-          <button type="button" className={command.speakerScale === 'bp' ? 'selected' : ''} onClick={() => commit({ ...command, speakerScale: 'bp' })}>BP 50-100</button>
+          <section className="command-block">
+            <h3>Room assignment</h3>
+            <label className="field command-round">Round<input type="number" min={1} max={12} value={round} onChange={event => setRound(Math.max(1, Math.min(12, Number(event.target.value) || 1)))} /></label>
+            <div className="command-rooms">{pairing.pairings.length ? pairing.pairings.map((pair, pairIndex) => {
+              const room = String(pairIndex + 1);
+              const judgeId = command.roomJudges[room] ?? '';
+              const conflict = judgeId ? conflictFor(pairIndex, judgeId) : null;
+              const sides = assignSides({ id: pair[0], power: 0 }, { id: pair[1], power: 0 });
+              return <article key={room} className={`command-room ${conflict ? 'conflict' : ''}`}>
+                <header><b>Room {room}</b><span>{sides.proposition} <Badge tone="brand">Prop</Badge> vs {sides.opposition} <Badge tone="warning">Opp</Badge></span></header>
+                <select value={judgeId} onChange={event => assignJudge(room, event.target.value)} aria-label={`Judge for room ${room}`}>
+                  <option value="">Unassigned</option>
+                  {command.judges.map(judge => <option key={judge.id} value={judge.id}>{judge.name}</option>)}
+                </select>
+                {conflict && <small className="command-conflict">{conflict}</small>}
+              </article>;
+            }) : <p className="command-empty">Tabulate standings to generate rooms.</p>}</div>
+            {pairing.bye && <p className="command-empty">Bye: {pairing.bye}</p>}
+          </section>
         </div>
-        <div className="command-table" role="table" aria-label="Live tab">
-          <div role="row" className="head"><span>Team</span><span>Glicko-2</span><span>RD</span></div>
-          {boardTeams.map(name => <div role="row" key={name}><span>{name}</span><span>{Math.round((glicko[name] ?? newGlickoRating()).rating)}</span><span>Â±{Math.round((glicko[name] ?? newGlickoRating()).deviation)}</span></div>)}
+      </TabsContent>
+
+      <TabsContent value="calibration">
+        <div className="command-grid">
+          <section className="command-block">
+            <h3>Live tab &amp; calibration</h3>
+            <div className="command-scale" role="group" aria-label="Speaker scale">
+              <button type="button" className={command.speakerScale === 'wsdc' ? 'selected' : ''} onClick={() => commit({ ...command, speakerScale: 'wsdc' })}>WSDC 60-80</button>
+              <button type="button" className={command.speakerScale === 'bp' ? 'selected' : ''} onClick={() => commit({ ...command, speakerScale: 'bp' })}>BP 50-100</button>
+            </div>
+            <Table aria-label="Live tab">
+              <TableHeader><TableRow><TableHead>Team</TableHead><TableHead className="numeric">Glicko-2</TableHead><TableHead className="numeric">RD</TableHead></TableRow></TableHeader>
+              <TableBody>{boardTeams.map(name => <TableRow key={name}><TableCell>{name}</TableCell><TableCell className="numeric">{Math.round((glicko[name] ?? newGlickoRating()).rating)}</TableCell><TableCell className="numeric">±{Math.round((glicko[name] ?? newGlickoRating()).deviation)}</TableCell></TableRow>)}</TableBody>
+            </Table>
+            <p className={`command-verdict ${btl.balanced ? 'balanced' : 'flagged'}`}><Badge tone={btl.balanced ? 'success' : 'danger'}>{btl.balanced ? 'Balanced' : 'Side bias'}</Badge> {btl.verdict} {btl.matches} decisive ballot{btl.matches === 1 ? '' : 's'} · prop win rate {Math.round(btl.propWinRate * 100)}%.</p>
+            <Table aria-label="Judge calibration">
+              <TableHeader><TableRow><TableHead>Judge</TableHead><TableHead className="numeric">Severity</TableHead><TableHead>Fit</TableHead></TableRow></TableHeader>
+              <TableBody>{Object.entries(mfrm.judgeSeverity).slice(0, 8).map(([judge, severity]) => <TableRow key={judge}><TableCell>{judge}</TableCell><TableCell className="numeric">{severity > 0 ? '+' : ''}{severity}</TableCell><TableCell><Badge tone="muted">{mfrm.fit[judge]?.interpretation ?? 'consistent'}</Badge></TableCell></TableRow>)}</TableBody>
+            </Table>
+            <CalcPopover formula="P(prop wins) = sigmoid(γ + θ_prop − θ_opp) · severity = mean(score − ability)" title="How the tab is calculated">Glicko-2 updates each team after every ranked ballot. The Bradley-Terry-Luce fit estimates a proposition side bias γ; MFRM separates judge severity from speaker ability so awards are not skewed by an easy panel.</CalcPopover>
+          </section>
         </div>
-        <p className={`command-verdict ${btl.balanced ? 'balanced' : 'flagged'}`}>{btl.verdict} {btl.matches} decisive ballot{btl.matches === 1 ? '' : 's'} Â· prop win rate {Math.round(btl.propWinRate * 100)}%.</p>
-        <div className="command-table" role="table" aria-label="Judge calibration">
-          <div role="row" className="head"><span>Judge</span><span>Severity</span><span>Fit</span></div>
-          {Object.entries(mfrm.judgeSeverity).slice(0, 8).map(([judge, severity]) => <div role="row" key={judge}><span>{judge}</span><span>{severity > 0 ? '+' : ''}{severity}</span><span>{mfrm.fit[judge]?.interpretation ?? 'consistent'}</span></div>)}
-        </div>
-        <CalcPopover formula="P(prop wins) = sigmoid(Î³ + Î¸_prop âˆ’ Î¸_opp) Â· severity = mean(score âˆ’ ability)" title="How the tab is calculated">Glicko-2 updates each team after every ranked ballot. The Bradley-Terry-Luce fit estimates a proposition side bias Î³; MFRM separates judge severity from speaker ability so awards are not skewed by an easy panel.</CalcPopover>
-      </section>
-    </div>
+      </TabsContent>
+
+      <TabsContent value="leaderboard">
+        <section className="command-block">
+          <h3>Glicko-2 &amp; TrueSkill leaderboard</h3>
+          <p className="command-empty">Glicko-2 is the 1v1 engine; the TrueSkill-style column is a Plackett-Luce update that ranks four-team BP rooms properly.</p>
+          <Table aria-label="Combined leaderboard">
+            <TableHeader><TableRow><TableHead>#</TableHead><TableHead>Team</TableHead><TableHead className="numeric">Glicko-2</TableHead><TableHead className="numeric">RD</TableHead><TableHead className="numeric">μ</TableHead><TableHead className="numeric">σ</TableHead><TableHead className="numeric">Conservative</TableHead></TableRow></TableHeader>
+            <TableBody>{leaderboard.map((row, index) => <TableRow key={row.name}>
+              <TableCell className="numeric">{index + 1}</TableCell>
+              <TableCell>{row.name}</TableCell>
+              <TableCell className="numeric">{Math.round(row.glicko.rating)}</TableCell>
+              <TableCell className="numeric">±{Math.round(row.glicko.deviation)}</TableCell>
+              <TableCell className="numeric">{row.skill.mu}</TableCell>
+              <TableCell className="numeric">{row.skill.sigma}</TableCell>
+              <TableCell className="numeric">{row.conservative}</TableCell>
+            </TableRow>)}</TableBody>
+          </Table>
+          <CalcPopover formula="display = μ − 3σ · update = gradient of the Plackett-Luce likelihood" title="How TrueSkill-style ratings work">Each room treats the rank order as a Plackett-Luce outcome; the winner's probability mass is subtracted from the field, scaled by each team's uncertainty, and σ shrinks as evidence accumulates. The conservative display rating keeps a lucky round from inflating a rank.</CalcPopover>
+        </section>
+      </TabsContent>
+
+      <TabsContent value="integrity">
+        <CryptoIntegrityPanel rooms={cryptoRooms} judges={command.judges.map(judge => judge.name)} round={round} />
+      </TabsContent>
+    </Tabs>
 
     <div className="command-print-actions">
-      <button type="button" className="button secondary" onClick={() => window.print()}>Print ballots (PDF)</button>
-      <button type="button" className="button secondary" onClick={() => downloadTextFile(`round-${round}-ballots.md`, ballotsToMarkdown(exportBallots, { tournament: 'Verdict Debate Club', round, speakerScale: command.speakerScale }), 'text/markdown')}>Ballots Â· Markdown</button>
-      <button type="button" className="button secondary" onClick={() => downloadTextFile(`round-${round}-ballots.json`, ballotsToJson(exportBallots, { tournament: 'Verdict Debate Club', round, speakerScale: command.speakerScale }), 'application/json')}>Ballots Â· JSON</button>
-      <button type="button" className="button secondary" onClick={() => downloadTextFile(`round-${round}-ballots.html`, ballotsToHtml(exportBallots, { tournament: 'Verdict Debate Club', round, speakerScale: command.speakerScale }), 'text/html')}>Ballots Â· HTML</button>
+      <button type="button" className="button secondary" onClick={() => window.print()}><Printer size={14} />Print ballots (PDF)</button>
+      <button type="button" className="button secondary" onClick={() => downloadTextFile(`round-${round}-ballots.md`, ballotsToMarkdown(exportBallots, { tournament: 'Verdict Debate Club', round, speakerScale: command.speakerScale }), 'text/markdown')}>Ballots · Markdown</button>
+      <button type="button" className="button secondary" onClick={() => downloadTextFile(`round-${round}-ballots.json`, ballotsToJson(exportBallots, { tournament: 'Verdict Debate Club', round, speakerScale: command.speakerScale }), 'application/json')}>Ballots · JSON</button>
+      <button type="button" className="button secondary" onClick={() => downloadTextFile(`round-${round}-ballots.html`, ballotsToHtml(exportBallots, { tournament: 'Verdict Debate Club', round, speakerScale: command.speakerScale }), 'text/html')}>Ballots · HTML</button>
       <button type="button" className="button secondary" onClick={() => void copyToClipboard(ballotsToMarkdown(exportBallots, { tournament: 'Verdict Debate Club', round, speakerScale: command.speakerScale }))}>Copy shareable ballot</button>
-      <button type="button" className="button secondary" onClick={() => downloadTextFile('judge-calibration.md', calibrationToMarkdown(mfrm), 'text/markdown')}>Calibration Â· Markdown</button>
-      <button type="button" className="button secondary" onClick={() => downloadTextFile('club-leaderboard.md', leaderboardToMarkdown(leaderboardRows), 'text/markdown')}>Leaderboard Â· Markdown</button>
-      <button type="button" className="button secondary" onClick={() => downloadTextFile('club-leaderboard.csv', leaderboardToCsv(leaderboardRows), 'text/csv')}>Leaderboard Â· CSV</button>
+      <button type="button" className="button secondary" onClick={() => downloadTextFile('judge-calibration.md', calibrationToMarkdown(mfrm), 'text/markdown')}>Calibration · Markdown</button>
+      <button type="button" className="button secondary" onClick={() => downloadTextFile('club-leaderboard.md', leaderboardToMarkdown(leaderboardRows), 'text/markdown')}>Leaderboard · Markdown</button>
+      <button type="button" className="button secondary" onClick={() => downloadTextFile('club-leaderboard.csv', leaderboardToCsv(leaderboardRows), 'text/csv')}>Leaderboard · CSV</button>
       <span className="muted-inline">Exports use the {command.speakerScale === 'wsdc' ? '60-80' : '50-100'} speaker scale and this round&apos;s rooms.</span>
     </div>
 
     <section className="command-ballots printable" aria-label="Printable ballots">
-      <h3>Round {round} Â· Adjudicator ballots</h3>
-      {pairing.pairings.map((teams_, pairIndex) => {
+      <h3>Round {round} · Adjudicator ballots</h3>
+      {pairing.pairings.map((pair, pairIndex) => {
         const room = String(pairIndex + 1);
         const judge = command.judges.find(item => item.id === command.roomJudges[room]);
-        const sides = assignSides({ id: teams_[0], power: 0 }, { id: teams_[1], power: 0 });
+        const sides = assignSides({ id: pair[0], power: 0 }, { id: pair[1], power: 0 });
         return <article className="command-ballot" key={room}>
           <header><b>Room {room}</b><span>Judge: {judge?.name ?? '____________'}</span><span>Round {round}</span></header>
           <p className="command-ballot-motion">Motion: ________________________________________________</p>
@@ -206,7 +282,7 @@ export function TournamentCommandCenter({ teams, standings, ballots }: {
           </table>
           <p className="command-ballot-comments">Reason for decision (RFD):</p>
           <div className="command-ballot-lines"><span /><span /><span /></div>
-          <p className="command-ballot-comments">Best speaker: ____________ Â· Team points: Prop ____ Â· Opp ____ Â· Signature: ____________</p>
+          <p className="command-ballot-comments">Best speaker: ____________ · Team points: Prop ____ · Opp ____ · Signature: ____________</p>
         </article>;
       })}
     </section>

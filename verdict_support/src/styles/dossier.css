@@ -285,3 +285,26 @@
 .stimuli-verify-results small { color: var(--muted); font-size: 0.56rem; }
 .stimuli-verify-results p { margin: 0; color: var(--muted); line-height: 1.45; }
 .stimuli-verify-results a { color: var(--brand-strong); font-size: 0.58rem; font-weight: 700; }
+
+/* ---- Editorial dossier layer: tabs, highlight toggles, card dialog ------ */
+.dossier-tabs { margin: 8px 0 2px; }
+.stimuli-section-head { align-items: flex-start; flex-wrap: wrap; }
+.stimuli-section-head > div { display: grid; gap: 2px; }
+.stimuli-card-list article { transition: border-color var(--vs-duration-fast) var(--vs-ease-standard), box-shadow var(--vs-duration-fast) var(--vs-ease-standard); }
+.stimuli-card-list article.highlighted { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
+.stimuli-card-actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.stimuli-card-actions .quiet-link { display: inline-flex; align-items: center; gap: 3px; }
+.stimuli-card-actions .quiet-link.active { color: var(--brand-strong); }
+.stimuli-card-list blockquote.highlighted {
+  background: color-mix(in srgb, var(--accent-soft) 80%, var(--surface));
+  border-left-color: var(--brand);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.stimuli-fulltext {
+  margin: 0; padding: 8px 10px;
+  border: 1px dashed var(--line); border-radius: 8px;
+  background: var(--surface-raised); color: var(--muted);
+  font-size: 0.64rem; line-height: 1.55;
+}
+.stimuli-verify-results article { border-left: 3px solid var(--line); }

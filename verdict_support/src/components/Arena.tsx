@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bell, BellOff, BellRing, ClipboardCopy, Mic, MicOff, Pause, Play, Plus, RotateCcw, Scale, Share2, ShieldCheck,
+  SkipBack, SkipForward, Timer, Trash2, Trophy, Users,
+} from 'lucide-react';
+import {
   ARENA_FORMAT_IDS, arenaFormats, arenaStandings, bellsBetween, formatClock, getArenaFormat, isProtectedWindow,
   protectedSecondsLeft, roomCodeFromPath, totalFloorSeconds, updateArenaRatings, type ArenaResult, type ArenaSegment,
   type BellKind,
@@ -11,6 +15,7 @@ import { SparringRoom } from './SparringRoom';
 import { DEFAULT_AUDIENCES, analyseForAudience, normalizeVaf } from '../lib/models/vaf';
 import { expectedUtility, sanitizeChain } from '../lib/models/impact';
 import { CalcPopover } from './CalcPopover';
+import { Badge, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Tabs, TabsList, TabsTrigger, Tooltip, TooltipProvider } from './ui';
 
 type GraphArgument = { id: string; side: 'proposition' | 'opposition' | 'neutral'; speech?: number };
 type ArenaTeam = { id: string; name: string };
@@ -318,12 +323,14 @@ export function Arena() {
     };
   };
 
-  return <div className="arena-shell">
+  return <TooltipProvider><div className="arena-shell">
     <header className="arena-topbar">
       <a className="arena-brand" href="/"><span className="mini-glyph">V</span><span>Verdict Arena<small>ROOM {roomCode}</small></span></a>
       <div className="arena-topbar-actions">
         <label className="filter-control"><span>Format</span><select value={formatId} onChange={event => { const next = event.target.value; setFormatId(next); setSegmentIndex(0); const nextSegments = next === 'custom' ? customSegments : getArenaFormat(next).segments; setRemaining(nextSegments[0]?.durationSeconds ?? 300); setRunning(false); }}>{arenaFormats().map(format => <option key={format.id} value={format.id}>{format.name}</option>)}</select></label>
-        <button className="button secondary" onClick={() => void copyRoomLink()}>{copied ? 'Link copied' : 'Copy room link'}</button>
+        <Tooltip label={copied ? 'Room link on your clipboard' : `Share ${window.location.origin}/arena/${roomCode}`}>
+          <button className="button secondary" onClick={() => void copyRoomLink()}>{copied ? <ClipboardCopy size={14} /> : <Share2 size={14} />}{copied ? 'Link copied' : 'Copy room link'}</button>
+        </Tooltip>
       </div>
     </header>
 
@@ -335,9 +342,10 @@ export function Arena() {
           <p>{activeFormat.description} · {segments.length} speeches · {formatClock(totalFloorSeconds(activeFormat))} floor time.</p>
         </div>
         <div className="arena-hero-badges">
-          <span className="arena-badge">Room {roomCode}</span>
-          <span className="arena-badge">{activeFormat.teams} teams</span>
-          <span className="arena-badge">{activeFormat.speakersPerTeam} speakers a side</span>
+          <Badge tone="brand">Room {roomCode}</Badge>
+          <Badge><Users size={11} /> {activeFormat.teams} teams</Badge>
+          <Badge><Mic size={11} /> {activeFormat.speakersPerTeam} speakers a side</Badge>
+          <Badge tone="success"><ShieldCheck size={11} /> Saved locally</Badge>
         </div>
       </section>
       <label className="field arena-motion-field">Round motion
@@ -346,7 +354,7 @@ export function Arena() {
 
       <div className="arena-grid">
         <section className="arena-panel arena-clock-panel" aria-labelledby="arenaClockTitle">
-          <div className="surface-heading"><div><p className="eyebrow">FLOOR TIMER</p><h2 id="arenaClockTitle">{segmentIndex + 1} of {segments.length} · {segment?.name}</h2><p>{segment?.description}</p></div>
+          <div className="surface-heading"><div><p className="eyebrow"><Timer size={11} /> FLOOR TIMER</p><h2 id="arenaClockTitle">{segmentIndex + 1} of {segments.length} · {segment?.name}</h2><p>{segment?.description}</p></div>
             <span className={`arena-phase ${running ? 'live' : 'paused'}`}>{running ? 'LIVE' : 'PAUSED'}</span>
           </div>
           <div className={`arena-clock ${remaining <= 0 ? 'overtime' : isProtectedWindow(segment, remaining) ? 'protected' : ''}`}>
@@ -359,25 +367,37 @@ export function Arena() {
             </div>
           </div>
           <div className="arena-clock-controls">
-            <button className="button primary" onClick={() => setRunning(value => !value)}>{running ? 'Pause floor' : 'Start floor'}</button>
-            <button className="button secondary" onClick={resetSegment}>Reset speech</button>
-            <button className="button secondary" onClick={() => selectSegment(segmentIndex + 1)} disabled={segmentIndex >= segments.length - 1}>Next speech</button>
-            <button className="quiet-link" onClick={() => selectSegment(segmentIndex - 1)} disabled={segmentIndex === 0}>Previous</button>
+            <button className="button primary" onClick={() => setRunning(value => !value)}>{running ? <Pause size={14} /> : <Play size={14} />}{running ? 'Pause floor' : 'Start floor'}</button>
+            <button className="button secondary" onClick={resetSegment}><RotateCcw size={14} />Reset speech</button>
+            <button className="button secondary" onClick={() => selectSegment(segmentIndex + 1)} disabled={segmentIndex >= segments.length - 1}><SkipForward size={14} />Next speech</button>
+            <button className="quiet-link" onClick={() => selectSegment(segmentIndex - 1)} disabled={segmentIndex === 0}><SkipBack size={12} />Previous</button>
           </div>
-          <div className="arena-segment-strip" role="tablist" aria-label="Speeches">
-            {segments.map((item, index) => <button key={`${item.name}-${index}`} type="button" role="tab" aria-selected={index === segmentIndex} className={index === segmentIndex ? 'current' : ''} onClick={() => selectSegment(index)} title={item.name}>{index + 1}<small>{formatClock(item.durationSeconds)}</small></button>)}
-          </div>
+          <Tabs value={String(segmentIndex)} onValueChange={value => selectSegment(Number(value))}>
+            <TabsList className="arena-segment-strip" aria-label="Speeches">
+              {segments.map((item, index) => <TabsTrigger key={`${item.name}-${index}`} value={String(index)} className="arena-segment-tab" title={item.name}>
+                <span>{index + 1}</span>
+                <small>{formatClock(item.durationSeconds)}</small>
+                {item.poiAllowed
+                  ? index === segmentIndex && poiOpen
+                    ? <BellRing size={11} className="poi-bell ringing" aria-label="POIs open" />
+                    : <Bell size={11} className="poi-bell" aria-label="POIs allowed" />
+                  : <BellOff size={11} className="poi-bell muted" aria-label="No POIs" />}
+              </TabsTrigger>)}
+            </TabsList>
+          </Tabs>
         </section>
 
         <section className="arena-panel arena-poi-panel" aria-labelledby="arenaPoiTitle">
           <div className="surface-heading"><div><p className="eyebrow">POI &amp; CROSSFIRE</p><h2 id="arenaPoiTitle">Raise-hand buzzer</h2><p>{poiOpen ? 'A point of information may be offered now.' : 'Hands wait until protected time ends.'}</p></div>
-            <button className="arena-buzz" onClick={buzz} aria-label="Sound the crossfire buzzer">Buzz</button>
+            <Tooltip label="Sound the crossfire bell">
+              <button className="arena-buzz" onClick={buzz} aria-label="Sound the crossfire buzzer"><BellRing size={18} />Buzz</button>
+            </Tooltip>
           </div>
           <form className="arena-inline-form" onSubmit={event => { event.preventDefault(); raisePoi(); }}>
             <input value={poiName} onChange={event => setPoiName(event.target.value)} placeholder="Speaker offering a POI" maxLength={60} aria-label="Speaker offering a point of information" />
-            <button className="button secondary" type="submit" disabled={!poiName.trim() || !poiOpen}>Raise hand</button>
+            <button className="button secondary" type="submit" disabled={!poiName.trim() || !poiOpen}><Bell size={14} />Raise hand</button>
           </form>
-          {acceptedPoi && <div className="arena-accepted-poi"><span>Accepted</span><b>{acceptedPoi}</b><button className="quiet-link" onClick={() => setAcceptedPoi('')}>Clear</button></div>}
+          {acceptedPoi && <div className="arena-accepted-poi"><Badge tone="success">Accepted</Badge><b>{acceptedPoi}</b><button className="quiet-link" onClick={() => setAcceptedPoi('')}>Clear</button></div>}
           <div className="arena-poi-list">
             {pois.length ? pois.map(poi => <article key={poi.id}>
               <div><b>{poi.name}</b><small>{new Date(poi.at).toLocaleTimeString()}</small></div>
@@ -388,7 +408,7 @@ export function Arena() {
 
         <section className="arena-panel arena-transcript-panel" aria-labelledby="arenaTranscriptTitle">
           <div className="surface-heading"><div><p className="eyebrow">WEB SPEECH TRANSCRIPTION</p><h2 id="arenaTranscriptTitle">Live transcript</h2><p>Speech-to-text runs in your browser. Nothing is uploaded.</p></div>
-            <button className={`button ${listening ? 'secondary' : 'primary'}`} onClick={startListening}>{listening ? 'Stop listening' : 'Start listening'}</button>
+            <button className={`button ${listening ? 'secondary' : 'primary'}`} onClick={startListening}>{listening ? <MicOff size={14} /> : <Mic size={14} />}{listening ? 'Stop listening' : 'Start listening'}</button>
           </div>
           {speechError && <div className="notice-message info" role="status">{speechError}</div>}
           <textarea className="arena-transcript" value={transcript} onChange={event => setTranscript(event.target.value)} rows={7} placeholder="The transcript appears here as you speak, and you can edit it." aria-label="Live transcript" />
@@ -399,6 +419,7 @@ export function Arena() {
         <section className="arena-panel arena-graph-panel" aria-labelledby="arenaGraphTitle">
           <div className="surface-heading"><div><p className="eyebrow">DUNG ARGUMENTATION GRAPH</p><h2 id="arenaGraphTitle">Argument map</h2><p>Objective grounded extension: {grounded.length ? grounded.join(', ') : 'none (every argument is contested)'} · {preferred.length} preferred extension{preferred.length === 1 ? '' : 's'}.</p></div></div>
           <div className="arena-lens" role="group" aria-label="Judge value lens">
+            <span className="arena-lens-label"><Scale size={12} /> Judge lens</span>
             <button type="button" className={judgeLens === 'objective' ? 'selected' : ''} aria-pressed={judgeLens === 'objective'} onClick={() => setJudgeLens('objective')}>Objective</button>
             {DEFAULT_AUDIENCES.map(audience => <button type="button" key={audience.id} className={judgeLens === audience.id ? 'selected' : ''} aria-pressed={judgeLens === audience.id} onClick={() => setJudgeLens(audience.id)}>{audience.name}</button>)}
           </div>
@@ -416,15 +437,21 @@ export function Arena() {
               {graphPositions.map(node => <g key={node.id} role="button" tabIndex={0} aria-label={`${node.id}, ${statuses[node.id] ?? 'undecided'}`} className={`arena-node ${statuses[node.id] ?? 'undecided'} ${node.side} ${selectedArgument === node.id ? 'selected' : ''} ${selectedArgument && highlighted.has(node.id) ? 'chain' : ''}`} transform={`translate(${node.x} ${node.y})`} onClick={() => setSelectedArgument(current => current === node.id ? null : node.id)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setSelectedArgument(current => current === node.id ? null : node.id); } }}>
                 <title>{node.id} - {statuses[node.id] ?? 'undecided'}</title>
                 <circle r={nodeRadius} />
-                <text textAnchor="middle" dy="-2">{node.id.slice(0, 18)}</text>
+                <text textAnchor="middle" dy="-2">{node.id.length > 18 ? `${node.id.slice(0, 17)}…` : node.id}</text>
                 <text textAnchor="middle" dy="10" className="arena-node-status">{(statuses[node.id] ?? 'undecided').toUpperCase()}</text>
               </g>)}
             </svg>
           </div>
+          <div className="arena-graph-legend">
+            <Badge tone="success">IN · survives</Badge>
+            <Badge tone="danger">OUT · defeated</Badge>
+            <Badge tone="warning">UNDEC · contested</Badge>
+            <span className="arena-graph-hint">Select a node to trace its attack chain.</span>
+          </div>
           {selectedArgument && selectedImpact && <aside className="arena-node-detail" aria-live="polite">
             <header>
               <b>{selectedArgument}</b>
-              <span className={`arena-status-chip ${selectedImpact.state}`}>{selectedImpact.state === 'in' ? 'IN · survives' : selectedImpact.state === 'out' ? 'OUT · defeated' : 'UNDEC · contested'}</span>
+              <Badge tone={selectedImpact.state === 'in' ? 'success' : selectedImpact.state === 'out' ? 'danger' : 'warning'}>{selectedImpact.state === 'in' ? 'IN · survives' : selectedImpact.state === 'out' ? 'OUT · defeated' : 'UNDEC · contested'}</Badge>
               <button type="button" className="quiet-link" onClick={() => setSelectedArgument(null)} aria-label="Close argument details">×</button>
             </header>
             <p>
@@ -453,7 +480,7 @@ export function Arena() {
               <button className="button secondary" type="submit" disabled={!attackFrom || !attackTo || attackFrom === attackTo}>Add attack</button>
             </form>
           </div>
-          {attacks.length > 0 && <div className="arena-attack-list">{attacks.map(([from, to]) => <span key={`${from}->${to}`}>{from} → {to}<button type="button" onClick={() => setAttacks(current => current.filter(pair => !(pair[0] === from && pair[1] === to)))} aria-label={`Remove attack ${from} to ${to}`}>×</button></span>)}</div>}
+          {attacks.length > 0 && <div className="arena-attack-list">{attacks.map(([from, to]) => <span key={`${from}->${to}`}>{from} → {to}<button type="button" onClick={() => setAttacks(current => current.filter(pair => !(pair[0] === from && pair[1] === to)))} aria-label={`Remove attack ${from} to ${to}`}><Trash2 size={11} /></button></span>)}</div>}
         </section>
 
         <RoundIntelligence motion={motion} side="proposition" transcript={transcript} elapsedSeconds={Math.max(0, (segment?.durationSeconds ?? 0) - remaining)} framework={framework} speechNames={segments.map(item => item.name)} />
@@ -461,11 +488,11 @@ export function Arena() {
         <SparringRoom motion={motion} side="proposition" />
 
         <section className="arena-panel arena-standings-panel" aria-labelledby="arenaStandingsTitle">
-          <div className="surface-heading"><div><p className="eyebrow">GLICKO-2 TOURNAMENT STANDINGS</p><h2 id="arenaStandingsTitle">Room standings</h2><p>Ratings update after every result; deviations shrink as evidence accumulates.</p></div></div>
-          <div className="arena-standings-table" role="table" aria-label="Standings">
-            <div className="arena-standings-row head" role="row"><span>Team</span><span>P</span><span>W-D-L</span><span>Pts</span><span>Rating ± RD</span></div>
-            {standings.map(row => <div className="arena-standings-row" key={row.team} role="row"><span>{row.name}</span><span>{row.played}</span><span>{row.wins}-{row.draws}-{row.losses}</span><span>{row.points}</span><span>{Math.round(row.rating)} ± {Math.round(row.deviation)}</span></div>)}
-          </div>
+          <div className="surface-heading"><div><p className="eyebrow"><Trophy size={11} /> GLICKO-2 TOURNAMENT STANDINGS</p><h2 id="arenaStandingsTitle">Room standings</h2><p>Ratings update after every result; deviations shrink as evidence accumulates.</p></div></div>
+          <Table aria-label="Standings">
+            <TableHeader><TableRow><TableHead>Team</TableHead><TableHead className="numeric">P</TableHead><TableHead className="numeric">W-D-L</TableHead><TableHead className="numeric">Pts</TableHead><TableHead className="numeric">Rating ± RD</TableHead></TableRow></TableHeader>
+            <TableBody>{standings.map(row => <TableRow key={row.team}><TableCell>{row.name}</TableCell><TableCell className="numeric">{row.played}</TableCell><TableCell className="numeric">{row.wins}-{row.draws}-{row.losses}</TableCell><TableCell className="numeric">{row.points}</TableCell><TableCell className="numeric">{Math.round(row.rating)} ± {Math.round(row.deviation)}</TableCell></TableRow>)}</TableBody>
+          </Table>
           <form className="arena-result-form" onSubmit={event => { event.preventDefault(); addResult(); }}>
             <select value={resultTeamA} onChange={event => setResultTeamA(event.target.value)} aria-label="First team">{teams.map(team => <option key={team.id} value={team.id}>{team.name}</option>)}</select>
             <select value={resultWinner} onChange={event => setResultWinner(event.target.value as typeof resultWinner)} aria-label="Winner"><option value="A">First team wins</option><option value="B">Second team wins</option><option value="draw">Draw</option></select>
@@ -490,11 +517,11 @@ export function Arena() {
               <button type="button" className="quiet-link" disabled={customSegments.length <= 1} onClick={() => setCustomSegments(current => current.filter((_, position) => position !== index))}>Remove</button>
             </div>)}
           </div>
-          <button className="button secondary" onClick={() => setCustomSegments(current => [...current, { name: `Speech ${current.length + 1}`, durationSeconds: 300, protectedTimeSeconds: 0, poiAllowed: false, poiCloseBeforeEndSeconds: 0 }])}>＋ Add speech</button>
+          <button className="button secondary" onClick={() => setCustomSegments(current => [...current, { name: `Speech ${current.length + 1}`, durationSeconds: 300, protectedTimeSeconds: 0, poiAllowed: false, poiCloseBeforeEndSeconds: 0 }])}><Plus size={14} />Add speech</button>
         </section>}
       </div>
 
       <footer className="arena-footer"><span>Room {roomCode} · saved in this browser</span><span>Verdict Arena · timer, POI, transcript, Dung graph and Glicko-2 in one room</span></footer>
     </main>
-  </div>;
+  </div></TooltipProvider>;
 }

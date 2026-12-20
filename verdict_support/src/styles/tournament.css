@@ -102,3 +102,53 @@
   .command-ballot-teams { grid-template-columns: 1fr; }
   .command-table > div { grid-template-columns: 1.3fr 0.8fr 0.5fr; }
 }
+
+/* ---- Editorial command center layer: tabs & integrity tools ------------ */
+.command-tabs { margin-bottom: var(--vs-space-4); }
+.command-print-actions .button { display: inline-flex; align-items: center; gap: 6px; }
+.command-checkin-search { max-width: 520px; }
+.command-crypto { grid-column: 1 / -1; }
+.command-crypto .surface-heading h2 { font-size: var(--vs-text-xl); }
+
+.crypto-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr); gap: var(--vs-space-4); margin-top: var(--vs-space-3); }
+.crypto-form { display: grid; gap: 8px; align-content: start; }
+.crypto-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.crypto-facts { display: grid; gap: 6px; align-content: start; }
+.crypto-facts > div {
+  display: grid; grid-template-columns: 18px 1fr; gap: 0 7px;
+  padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface);
+}
+.crypto-facts svg { grid-row: span 2; color: var(--accent); margin-top: 2px; }
+.crypto-facts span { font-family: var(--vs-font-mono); font-size: 0.5rem; letter-spacing: 0.8px; text-transform: uppercase; color: var(--muted); }
+.crypto-facts b { font-family: var(--vs-font-mono); font-size: 0.6rem; font-weight: 600; overflow-wrap: anywhere; }
+
+.crypto-note { margin: 0; padding: 7px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-raised); color: var(--muted); font-size: var(--vs-text-xs); line-height: 1.5; }
+.crypto-signature { display: grid; gap: 6px; margin-top: 8px; padding: 9px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.crypto-signature header { display: flex; flex-wrap: wrap; gap: 5px; }
+.crypto-signature pre, .crypto-output {
+  margin: 0; max-height: 220px; overflow: auto; padding: 9px 10px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--surface-raised);
+  color: var(--ink); font-family: var(--vs-font-mono); font-size: 0.56rem; line-height: 1.5;
+}
+.crypto-output { margin-top: 8px; max-height: 260px; }
+.crypto-alert { margin-top: 8px; padding: 8px 10px; border: 1px solid var(--brand); border-radius: 9px; background: color-mix(in srgb, var(--brand) 8%, var(--surface)); font-size: var(--vs-text-xs); line-height: 1.5; }
+.crypto-ledger-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin: 4px 0 8px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-raised); }
+.crypto-ledger-head > div { display: grid; gap: 2px; min-width: 0; }
+.crypto-ledger-head span { font-family: var(--vs-font-mono); font-size: 0.5rem; letter-spacing: 0.9px; text-transform: uppercase; color: var(--muted); }
+.crypto-ledger-head code { overflow-wrap: anywhere; font-size: 0.62rem; color: var(--brand-strong); }
+.crypto-proof { display: grid; gap: 6px; margin-top: 8px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.crypto-proof > div { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.crypto-proof p { margin: 0; color: var(--muted); font-size: var(--vs-text-xs); line-height: 1.5; }
+.crypto-tamper { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; color: var(--muted); font-size: 0.6rem; }
+.crypto-unlocked { display: flex; align-items: center; gap: 8px; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--accent); border-radius: 10px; background: var(--accent-soft); }
+.crypto-unlocked p { margin: 0; font-size: var(--vs-text-sm); line-height: 1.5; }
+
+@media (max-width: 900px) { .crypto-grid { grid-template-columns: 1fr; } .crypto-tamper { margin-left: 0; } }
+
+/* Long cryptographic payloads must wrap, never widen the command grid. */
+.crypto-grid > * { min-width: 0; }
+.crypto-form, .crypto-facts, .crypto-signature, .crypto-ledger-head, .crypto-proof { min-width: 0; }
+.crypto-output, .crypto-signature pre,
+.crypto-ledger-head code, .crypto-facts b { max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
+.crypto-output, .crypto-signature pre { white-space: pre-wrap; }
+.command-crypto .ui-tabs-content { min-width: 0; }

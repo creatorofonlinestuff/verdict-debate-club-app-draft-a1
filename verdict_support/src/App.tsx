@@ -977,7 +977,7 @@ function StudentWorkspace(props: {
         {showClubSetup && <section className="club-setup-prompt"><div><span className="club-setup-icon">✳</span><div><b>Bring your debate community together</b><p>Create a club, invite mentors and students, and agree on shared assessment criteria.</p></div></div><button type="button" className="button secondary" onClick={onCreateClub}>Set up a club <span>↗</span></button></section>}
         <section className="metric-row" aria-label="Your activity summary">
           <article><span className="metric-icon violet">↗</span><div><small>Debates recorded</small><b>{loading ? '—' : debates.length}</b><span>{debates.length ? 'In your recent activity' : 'Ready when you are'}</span></div></article>
-          <article><span className="metric-icon sand">◎</span><div><small>Skills with evidence</small><b>{loading ? '—' : `${assessed} <i>/ ${skills.length || 10}</i>`}</b><span>Only observed skills appear here</span></div></article>
+          <article><span className="metric-icon sand">◎</span><div><small>Skills with evidence</small><b>{loading ? '—' : <>{assessed} <i>/ {skills.length || 10}</i></>}</b><span>Only observed skills appear here</span></div></article>
           <article><span className="metric-icon mint">✳</span><div><small>Current goals</small><b>{loading ? '—' : goals.length}</b><span>{goals.length ? 'Your saved focus areas' : 'Set a focus as you get started'}</span></div></article>
         </section>
         <div className="quick-actions" aria-label="Quick actions"><button onClick={() => onAddDebate()}><span>＋</span> Record a debate</button><button onClick={onAddReflection}><span>✎</span> Write a reflection</button><button onClick={onAddGoal}><span>◎</span> Set a goal</button></div>

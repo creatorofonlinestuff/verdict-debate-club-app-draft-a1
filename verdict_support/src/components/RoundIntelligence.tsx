@@ -1,4 +1,5 @@
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { Activity, AudioLines, Bell, CircleAlert, Crosshair, Gauge, GitBranch, MessageSquare, Network, Scale, Sparkles, Target, Timer, Waves } from 'lucide-react';
 import { localApi } from '../lib/local-api';
 import type { ArgumentationFramework } from '../lib/dung';
 import { semiStableExtension, stableExtensions } from '../lib/dung';
@@ -20,6 +21,23 @@ const FLOW_TAGS: FlowTag[] = ['Claim', 'Warrant', 'Impact', 'Rebuttal', 'POI'];
 
 const shortId = () => `-${Math.random().toString(36).slice(2, 6)}`;
 
+function Metric({ icon, label, value, hint, formula, title, children }: {
+  icon: ReactNode;
+  label: string;
+  value: ReactNode;
+  hint: string;
+  formula: string;
+  title: string;
+  children: ReactNode;
+}) {
+  return <div className="ri-metric">
+    <small>{icon}{label}</small>
+    <b>{value}</b>
+    <span>{hint}</span>
+    <CalcPopover formula={formula} title={title}>{children}</CalcPopover>
+  </div>;
+}
+
 export function RoundIntelligence({ motion, side, transcript, elapsedSeconds, framework, speechNames }: {
   motion: string;
   side: 'proposition' | 'opposition';
@@ -29,6 +47,7 @@ export function RoundIntelligence({ motion, side, transcript, elapsedSeconds, fr
   speechNames: string[];
 }) {
   const [entries, setEntries] = useState<FlowEntry[]>([]);
+  const [matrixFilter, setMatrixFilter] = useState<{ tag: FlowTag | ''; speech: number }>({ tag: '', speech: -1 });
   const [tag, setTag] = useState<FlowTag>('Claim');
   const [entryText, setEntryText] = useState('');
   const [speech, setSpeech] = useState(0);
@@ -154,9 +173,29 @@ export function RoundIntelligence({ motion, side, transcript, elapsedSeconds, fr
           <select value={parentId} onChange={event => setParentId(event.target.value)} aria-label="Answers which argument?"><option value="">Standalone</option>{entries.slice(-30).map(entry => <option key={entry.id} value={entry.id}>{entry.tag}: {entry.text.slice(0, 40)}</option>)}</select>
           <button className="button secondary" type="submit" disabled={!entryText.trim()}>Add</button>
         </form>
+        <div className="ri-matrix" role="table" aria-label="Clash flow matrix">
+          <div className="ri-matrix-row head" role="row">
+            <span role="columnheader">Clash</span>
+            {speechNames.map((name, index) => <span role="columnheader" key={index} title={name}>{index + 1}</span>)}
+            <span role="columnheader">Σ</span>
+          </div>
+          {FLOW_TAGS.map(matrixTag => {
+            const rowTotal = entries.filter(entry => entry.tag === matrixTag).length;
+            return <div className="ri-matrix-row" role="row" key={matrixTag}>
+              <span role="rowheader" className={`ri-matrix-tag tag-${matrixTag.toLowerCase()}`}>{matrixTag}</span>
+              {speechNames.map((_, index) => {
+                const count = entries.filter(entry => entry.tag === matrixTag && entry.speech === index).length;
+                const active = matrixFilter.tag === matrixTag && matrixFilter.speech === index;
+                return <button key={index} type="button" role="cell" className={`ri-matrix-cell ${count ? 'filled' : ''} ${active ? 'active' : ''}`} aria-pressed={active} aria-label={`${matrixTag} in speech ${index + 1}: ${count}`} onClick={() => setMatrixFilter(active ? { tag: '', speech: -1 } : { tag: matrixTag, speech: index })}>{count || '·'}</button>;
+              })}
+              <span role="cell" className="ri-matrix-total">{rowTotal}</span>
+            </div>;
+          })}
+        </div>
+        {matrixFilter.tag && <p className="ri-matrix-note"><b>{matrixFilter.tag}</b> · speech {matrixFilter.speech + 1} · {entries.filter(entry => entry.tag === matrixFilter.tag && entry.speech === matrixFilter.speech).length} entries <button type="button" className="quiet-link" onClick={() => setMatrixFilter({ tag: '', speech: -1 })}>Clear filter</button></p>}
         <div className="ri-flow-grid">
           {speechNames.map((name, index) => {
-            const column = entries.filter(entry => entry.speech === index);
+            const column = entries.filter(entry => entry.speech === index && (!matrixFilter.tag || (entry.tag === matrixFilter.tag && entry.speech === matrixFilter.speech)));
             return <div className="ri-flow-column" key={index}>
               <header><b>{index + 1}</b><span>{name.split('(')[0].trim()}</span><small>{column.length}</small></header>
               {column.map(entry => <article key={entry.id} className={`ri-flow-card tag-${entry.tag.toLowerCase()} ${entry.side}`}>
@@ -169,39 +208,42 @@ export function RoundIntelligence({ motion, side, transcript, elapsedSeconds, fr
           })}
         </div>
         {dropped.length > 0 && <div className="ri-alert" role="alert"><b>Dropped argument alert:</b> {dropped.length} opposing claim{dropped.length === 1 ? '' : 's'} unanswered - extend them before the next speech.</div>}
-        <CalcPopover formula="dropped = opposing Claim without a linked Rebuttal in a later speech" title="How dropped arguments are found">A claim counts as dropped when no rebuttal entry points to it as its parent. Silence on a live claim is treated as a concession, so the round view flags it before the judge does.</CalcPopover>
+        <div className="ri-metrics ri-metrics-single">
+          <Metric icon={<CircleAlert size={11} />} label="Dropped" value={dropped.length} hint="opposing claims left unanswered" formula="dropped = opposing Claim without a linked Rebuttal in a later speech" title="How dropped arguments are found">A claim counts as dropped when no rebuttal entry points to it as its parent. Silence on a live claim is treated as a concession, so the round view flags it before the judge does.</Metric>
+        </div>
       </section>
 
       <section className="ri-block">
         <h3>Live speech telemetry</h3>
         <div className="ri-metrics">
-          <div><small>Pace</small><b>{rate.wpm}</b><span>wpm · {rate.verdict}</span></div>
-          <div><small>Fillers</small><b>{fillers.total}</b><span>{fillers.perHundredWords}/100 words</span></div>
-          <div><small>Cadence</small><b>{cadence.score}</b><span>/100 clarity</span></div>
-          <div><small>Clash</small><b>{clash.responsiveness}</b><span>{clash.verdict}</span></div>
-          <div><small>Novelty</small><b>{novelty.novelty}</b><span>{novelty.verdict}</span></div>
-          <div><small>Rubric</small><b>{rubric.total}</b><span>· {rubric.band}</span></div>
+          <Metric icon={<Gauge size={11} />} label="Pace" value={rate.wpm} hint={`wpm · ${rate.verdict}`} formula="WPM = words ÷ seconds × 60" title="How pace is measured">Words in the live transcript divided by elapsed floor time. 120-160 wpm is the comfortable adjudication band; above 180 the judge starts losing warrants.</Metric>
+          <Metric icon={<MessageSquare size={11} />} label="Fillers" value={fillers.total} hint={`${fillers.perHundredWords}/100 words`} formula="filler rate = filler tokens ÷ words × 100" title="How fillers are counted">Hedges and verbal tics (um, uh, like, you know) are counted in the transcript and normalised per hundred words so a long speech is not punished for its length.</Metric>
+          <Metric icon={<Activity size={11} />} label="Cadence" value={cadence.score} hint="/100 clarity" formula="cadence = f(sentence length spread, reading ease, lexical diversity)" title="How cadence is scored">Flesch-Kincaid reading ease is blended with clause depth, sentence-length variation and MTLD lexical diversity. It measures how easily the speech carries, not what it claims.</Metric>
+          <Metric icon={<Crosshair size={11} />} label="Clash" value={clash.responsiveness} hint={clash.verdict} formula="clash = 1 − JS(P_opposition ‖ P_rebuttal) weighted by BM25 overlap" title="How clash is measured">The opponent's core terms are retrieved with BM25, then the Jensen-Shannon divergence between the two term distributions is inverted: low divergence means you are answering the actual concepts.</Metric>
+          <Metric icon={<Sparkles size={11} />} label="Novelty" value={novelty.novelty} hint={novelty.verdict} formula="novelty = H(S_t | S_1..t−1) ÷ H(S_t)" title="How novelty is measured">Shannon entropy of the current half of the speech against the conditional entropy given earlier material. Genuine extension content has high conditional entropy; a re-hash has low.</Metric>
+          <Metric icon={<Scale size={11} />} label="Rubric" value={rubric.total} hint={`· ${rubric.band}`} formula="WSDC total = 40% content + 40% style + 20% strategy" title="How the rubric is scored">Flow survival, clash responsiveness, pace, fillers, pitch variance and cadence map onto Content / Style / Strategy (Matter / Manner / Method in BP) with line-level drills.</Metric>
         </div>
-        {acoustic && <div className="ri-metrics ri-acoustic">
-          <div><small>Mean pitch</small><b>{acoustic.meanPitch}</b><span>Hz</span></div>
-          <div><small>Pitch spread</small><b>{acoustic.pitchStdDev}</b><span>Hz · monotone risk {acoustic.monotoneRisk}</span></div>
-          <div><small>Voiced</small><b>{Math.round(acoustic.voicedRatio * 100)}%</b><span>cadence {acoustic.cadence}</span></div>
-        </div>}
+        <div className="ri-metrics ri-acoustic">
+          <Metric icon={<Waves size={11} />} label="Mean pitch" value={acoustic?.meanPitch ?? '–'} hint="Hz · voiced frames" formula="f0 = sampleRate ÷ best NSDF lag" title="How pitch is tracked">Each microphone frame is centred and scored with McLeod's normalised square difference function; the shortest near-maximal lag wins to avoid octave-down errors.</Metric>
+          <Metric icon={<AudioLines size={11} />} label="Pitch spread" value={acoustic?.pitchStdDev ?? '–'} hint={`Hz · monotone risk ${acoustic?.monotoneRisk ?? '–'}`} formula="σ_f0 = stddev(voiced f0 frames)" title="How pitch spread is read">Standard deviation of voiced f0 frames. Under ~10 Hz reads monotone; 20-40 Hz is expressive. Capture acoustics below to fill this in.</Metric>
+          <Metric icon={<Timer size={11} />} label="Voiced" value={acoustic ? `${Math.round(acoustic.voicedRatio * 100)}%` : '–'} hint={`cadence ${acoustic?.cadence ?? '–'}`} formula="voiced ratio = voiced frames ÷ all frames" title="How voicing is measured">A frame counts as voiced when its RMS energy clears the silence floor and NSDF confidence is at least 0.5. Low ratios mean pauses, not necessarily bad delivery.</Metric>
+        </div>
         <div className="ri-actions">
           <button className="button secondary" type="button" onClick={() => void captureAcoustics()}>{capturing ? 'Stop and analyse' : 'Capture acoustics'}</button>
           <span className="ri-note">{captureNote || 'Microphone audio stays in this tab; only summary numbers are kept.'}</span>
         </div>
         {acoustic && <ul className="ri-advice">{acoustic.advice.map(item => <li key={item}>{item}</li>)}</ul>}
         <ul className="ri-advice">{rubric.drills.slice(0, 4).map(item => <li key={item}>{item}</li>)}</ul>
-        <CalcPopover formula="WPM = words ÷ seconds × 60 · rubric = 40% content + 40% style + 20% strategy" title="How telemetry is calculated">Pace and fillers come from the transcript; pitch and pause metrics come from microphone frames analysed locally with autocorrelation and RMS energy. The rubric blends flow survival, clash responsiveness, pace and cadence.</CalcPopover>
       </section>
 
       <section className="ri-block">
         <h3>Argument semantics</h3>
-        <div className="ri-semantics">
-          <span><b>Grounded</b> {framework.arguments.length} args</span>
-          <span><b>Stable</b> {stable.length ? stable.map(extension => extension.length).join(' / ') : 'none'}</span>
-          <span><b>Semi-stable</b> {semiStable.length}</span>
+        <div className="ri-metrics">
+          <Metric icon={<Network size={11} />} label="Grounded" value={framework.arguments.length} hint="arguments in the map" formula="grounded = least fixed point of the characteristic function F" title="How the grounded extension is built">Start from unattacked arguments, add everything defended by the set, and repeat until nothing changes. It is unique and always sceptical - the safest reading of the round.</Metric>
+          <Metric icon={<GitBranch size={11} />} label="Stable" value={stable.length ? stable.map(extension => extension.length).join(' / ') : 'none'} hint="extension sizes" formula="stable E: E is conflict-free and E ∪ F(E) = args" title="How stable extensions are found">A stable extension attacks everything outside it and contains no internal conflict. Several stable extensions mean the round genuinely has competing coherent readings.</Metric>
+          <Metric icon={<Target size={11} />} label="Semi-stable" value={semiStable.length} hint="arguments · maximises range" formula="semi-stable = admissible E maximising |E ∪ F(E)|" title="How the semi-stable extension is chosen">Among admissible sets it picks one with the largest range (accepted plus attacked). It is a tie-breaker between stable readings, never a replacement for the grounded one.</Metric>
+          <Metric icon={<Scale size={11} />} label="Audience" value={`${analyseForAudience(vaf, DEFAULT_AUDIENCES[0].id).surviving.length}/${framework.arguments.length}`} hint={`survive · ${DEFAULT_AUDIENCES.length} value lenses`} formula="audience value = Σ w_i · v_i(arg) accumulated along attack chains" title="How audience weighting works">Each judge lens gives weights to equity, security, dignity and liberty. Arguments accumulate value down attack chains, and the highest-valued extension wins for that audience - the table below lists all four.</Metric>
+          <Metric icon={<Crosshair size={11} />} label="Bottleneck" value={bottlenecks[0]?.betweenness ?? 0} hint={bottlenecks[0]?.argument ?? 'no bottleneck yet'} formula="score = .55·betweenness + .25·PageRank + .2·grounded loss on removal" title="How bottlenecks are ranked">Betweenness (Brandes) finds arguments on the most shortest attack paths; PageRank finds heavily attacked hubs; the removal term measures how many grounded arguments disappear if this one falls.</Metric>
         </div>
         <div className="ri-audience-table" role="table" aria-label="Audience weighting">
           {DEFAULT_AUDIENCES.map(audience => {
@@ -211,14 +253,15 @@ export function RoundIntelligence({ motion, side, transcript, elapsedSeconds, fr
         </div>
         <h3>Bottleneck arguments</h3>
         <ul className="ri-bottlenecks">{bottlenecks.map(item => <li key={item.argument}><b>{item.argument}</b><span>betweenness {item.betweenness} · PageRank {item.pagerank} · collapses {item.collapses}</span></li>)}</ul>
-        <CalcPopover formula="score = .55·betweenness + .25·PageRank + .2·grounded loss on removal" title="How bottlenecks are ranked">Betweenness (Brandes) finds arguments on the most shortest attack paths; PageRank finds heavily attacked hubs; the removal term measures how many grounded arguments disappear if this one falls.</CalcPopover>
       </section>
 
       <section className="ri-block">
         <h3>AI sparring &amp; POIs</h3>
         <div className="ri-actions">
           <button className="button primary" type="button" onClick={() => void startSparring()} disabled={sparringBusy}>{sparringBusy ? 'Sparring…' : 'Spar with the opponent'}</button>
-          <span className="ri-note">{poiAdvice.advice}</span>
+        </div>
+        <div className="ri-metrics ri-metrics-single">
+          <Metric icon={<Bell size={11} />} label="POI window" value={poiAdvice.open ? 'OPEN' : 'WAIT'} hint={poiAdvice.advice} formula="open while protectedRemaining = 0 and remaining > 20s" title="How the POI window is decided">Protected time is subtracted from the remaining floor clock; a POI is advised only after protection ends and while more than twenty seconds remain.</Metric>
         </div>
         {parsedSparring && <div className="ri-sparring">
           {parsedSparring.points.length > 0 && <ul>{parsedSparring.points.map((point, index) => <li key={index}>{point}</li>)}</ul>}

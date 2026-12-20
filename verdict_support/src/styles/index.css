@@ -6,6 +6,7 @@
 @import "./base.css";
 @import "./layout.css";
 @import "./components.css";
+@import "./editorial.css";
 @import "./motion-generator.css";
 @import "./greeting.css";
 @import "./board-studio.css";

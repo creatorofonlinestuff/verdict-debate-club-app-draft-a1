@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
+import { ChevronDown, ChevronUp, Highlighter, Plus, Trash2 } from 'lucide-react';
 import { localApi } from '../lib/local-api';
 import { ResilientStorage } from '../lib/resilientStorage';
 import {
@@ -9,6 +10,7 @@ import {
   cardUsageWarnings, createEvidenceCard, markCardUsed, sanitizeCards, verifySources,
   type EvidenceCard, type VerifyOutcome,
 } from '../lib/source-verify';
+import { Badge, Dialog, DialogContent, Tabs, TabsContent, TabsList, TabsTrigger } from './ui';
 
 const clipStorage = new ResilientStorage({ namespace: 'verdict-dossier', schemaVersion: 1 });
 
@@ -32,6 +34,9 @@ export function StimuliDossier({ topic: suggestedTopic, accessToken, onForge }: 
   const [verifyQuery, setVerifyQuery] = useState('');
   const [verifyBusy, setVerifyBusy] = useState(false);
   const [verified, setVerified] = useState<VerifyOutcome | null>(null);
+  const [cardDialogOpen, setCardDialogOpen] = useState(false);
+  const [highlightedCards, setHighlightedCards] = useState<Record<string, boolean>>({});
+  const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
   const excerptRef = useRef<HTMLTextAreaElement>(null);
 
   const effectiveTopic = topic.trim() || suggestedTopic || '';
@@ -109,6 +114,7 @@ export function StimuliDossier({ topic: suggestedTopic, accessToken, onForge }: 
     setCards(next);
     clipStorage.write('cards', next);
     setCardDraft({ tagline: '', citation: '', warrant: '', fullText: '', sourceUrl: '' });
+    setCardDialogOpen(false);
     setNote('Evidence card saved.');
   }
 
@@ -138,7 +144,7 @@ export function StimuliDossier({ topic: suggestedTopic, accessToken, onForge }: 
   return <aside className="stimuli-dossier" aria-labelledby="stimuliDossierTitle">
     <header className="stimuli-dossier-head">
       <div><p className="eyebrow">EVIDENCE &amp; STIMULI DOSSIER</p><h2 id="stimuliDossierTitle">Build the case beside the flow.</h2></div>
-      <span className="stimuli-dossier-badge">{brief ? brief.generatedBy === 'ai' ? 'AI BRIEF' : 'LOCAL BRIEF' : 'READY'}</span>
+      <Badge tone={brief ? (brief.generatedBy === 'ai' ? 'brand' : 'muted') : 'outline'}>{brief ? brief.generatedBy === 'ai' ? 'AI brief' : 'Local brief' : 'Ready'}</Badge>
     </header>
 
     <label className="field stimuli-topic">Motion or topic
@@ -150,6 +156,16 @@ export function StimuliDossier({ topic: suggestedTopic, accessToken, onForge }: 
     </div>
     {note && <p className="stimuli-note" role="status">{note}</p>}
 
+    <Tabs defaultValue="brief">
+      <TabsList className="dossier-tabs" aria-label="Dossier sections">
+        <TabsTrigger value="brief">Brief</TabsTrigger>
+        <TabsTrigger value="clips">Clips <small>{clips.length}</small></TabsTrigger>
+        <TabsTrigger value="cards">Cards <small>{cards.length}</small></TabsTrigger>
+        <TabsTrigger value="verify">Verify</TabsTrigger>
+        <TabsTrigger value="forge">Forge</TabsTrigger>
+      </TabsList>
+
+      <TabsContent value="brief">
     {brief && <section className="stimuli-brief" aria-label="Balanced policy brief">
       <div className="stimuli-brief-columns">
         <article className="stimuli-brief-side proposition"><h3>Proposition</h3><ul>{brief.proposition.map((point, index) => <li key={index}>{point}</li>)}</ul></article>
@@ -164,7 +180,9 @@ export function StimuliDossier({ topic: suggestedTopic, accessToken, onForge }: 
         </table>
       </div>
     </section>}
+      </TabsContent>
 
+      <TabsContent value="clips">
     <section className="stimuli-clips" aria-labelledby="stimuliClipsTitle">
       <div className="stimuli-section-head"><h3 id="stimuliClipsTitle">Debate clips</h3><small>Embedded from YouTube · saved in this browser</small></div>
       <div className="stimuli-clip-form">
@@ -177,35 +195,59 @@ export function StimuliDossier({ topic: suggestedTopic, accessToken, onForge }: 
         <header><b>{clip.title}</b><button type="button" className="quiet-link" onClick={() => removeClip(clip.id)}>Remove</button></header>
       </article>)}</div> : <p className="stimuli-empty">No clips yet. Add a YouTube link to a debate round, speech or analysis.</p>}
     </section>
+      </TabsContent>
 
+      <TabsContent value="cards">
     <section className="stimuli-cards" aria-labelledby="stimuliCardsTitle">
-      <div className="stimuli-section-head"><h3 id="stimuliCardsTitle">Evidence cards</h3><small>Tagline · citation · warrant · full uncut text</small></div>
-      <div className="stimuli-card-form">
-        <input value={cardDraft.tagline} onChange={event => setCardDraft({ ...cardDraft, tagline: event.target.value })} placeholder="Tagline (the short claim)" aria-label="Card tagline" maxLength={160} />
-        <input value={cardDraft.citation} onChange={event => setCardDraft({ ...cardDraft, citation: event.target.value })} placeholder="Citation: Author (Year). Title. Publisher." aria-label="Card citation" maxLength={300} />
-        <textarea value={cardDraft.warrant} onChange={event => setCardDraft({ ...cardDraft, warrant: event.target.value })} rows={3} placeholder="Highlighted warrant text…" aria-label="Card warrant" maxLength={800} />
-        <textarea value={cardDraft.fullText} onChange={event => setCardDraft({ ...cardDraft, fullText: event.target.value })} rows={3} placeholder="Full uncut text (optional - defaults to the warrant)" aria-label="Card full text" maxLength={4000} />
-        <div className="stimuli-card-form-row">
-          <input value={cardDraft.sourceUrl} onChange={event => setCardDraft({ ...cardDraft, sourceUrl: event.target.value })} placeholder="Source URL (optional)" aria-label="Card source URL" maxLength={500} />
-          <button type="button" className="button secondary" onClick={addCard} disabled={!cardDraft.tagline.trim()}>Save card</button>
-        </div>
+      <div className="stimuli-section-head">
+        <div><h3 id="stimuliCardsTitle">Evidence cards</h3><small>Tagline · citation · warrant · full uncut text</small></div>
+        <button type="button" className="button secondary" onClick={() => setCardDialogOpen(true)}><Plus size={14} />New card</button>
       </div>
+      <Dialog open={cardDialogOpen} onOpenChange={setCardDialogOpen}>
+        <DialogContent title="New evidence card" description="Tagline · citation · warrant · full uncut text">
+          <div className="stimuli-card-form">
+            <input value={cardDraft.tagline} onChange={event => setCardDraft({ ...cardDraft, tagline: event.target.value })} placeholder="Tagline (the short claim)" aria-label="Card tagline" maxLength={160} />
+            <input value={cardDraft.citation} onChange={event => setCardDraft({ ...cardDraft, citation: event.target.value })} placeholder="Citation: Author (Year). Title. Publisher." aria-label="Card citation" maxLength={300} />
+            <textarea value={cardDraft.warrant} onChange={event => setCardDraft({ ...cardDraft, warrant: event.target.value })} rows={3} placeholder="Highlighted warrant text…" aria-label="Card warrant" maxLength={800} />
+            <textarea value={cardDraft.fullText} onChange={event => setCardDraft({ ...cardDraft, fullText: event.target.value })} rows={3} placeholder="Full uncut text (optional - defaults to the warrant)" aria-label="Card full text" maxLength={4000} />
+            <div className="stimuli-card-form-row">
+              <input value={cardDraft.sourceUrl} onChange={event => setCardDraft({ ...cardDraft, sourceUrl: event.target.value })} placeholder="Source URL (optional)" aria-label="Card source URL" maxLength={500} />
+              <button type="button" className="button secondary" onClick={addCard} disabled={!cardDraft.tagline.trim()}>Save card</button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
       {usageWarnings.length > 0 && <ul className="stimuli-warnings">{usageWarnings.map(warning => <li key={`${warning.cardId}-${warning.warning}`}><b>{warning.tagline}</b> {warning.warning}</li>)}</ul>}
-      {cards.length ? <div className="stimuli-card-list">{cards.map(card => <article key={card.id}>
-        <header><b>{card.tagline}</b><button type="button" className="quiet-link" onClick={() => removeCard(card.id)}>Remove</button></header>
-        <p className="stimuli-card-citation">{card.citation || 'No citation yet - add one before using this in a round.'}</p>
-        <blockquote>{card.warrant || 'No warrant highlighted.'}</blockquote>
-        <details><summary>Full uncut text</summary><p>{card.fullText}</p></details>
-        <footer>
-          <small>{card.usedIn.length ? `Used in: ${card.usedIn.join(', ')}` : 'Not used yet'}</small>
-          <button type="button" className="quiet-link" onClick={() => logCardUse(card.id)}>Log use</button>
-          {card.sourceUrl && <a href={card.sourceUrl} target="_blank" rel="noreferrer">Source ↗</a>}
-        </footer>
-      </article>)}</div> : <p className="stimuli-empty">No cards yet. Save a tagline with its citation and warrant to keep evidence honest.</p>}
+      {cards.length ? <div className="stimuli-card-list">{cards.map(card => {
+        const highlighted = Boolean(highlightedCards[card.id]);
+        const expanded = Boolean(expandedCards[card.id]);
+        return <article key={card.id} className={highlighted ? 'highlighted' : ''}>
+          <header>
+            <b>{card.tagline}</b>
+            <div className="stimuli-card-actions">
+              <button type="button" className={`quiet-link ${highlighted ? 'active' : ''}`} aria-pressed={highlighted} onClick={() => setHighlightedCards(current => ({ ...current, [card.id]: !highlighted }))}><Highlighter size={12} />{highlighted ? 'Highlight on' : 'Highlight'}</button>
+              <button type="button" className="quiet-link" onClick={() => removeCard(card.id)}><Trash2 size={12} />Remove</button>
+            </div>
+          </header>
+          <p className="stimuli-card-citation">{card.citation || 'No citation yet - add one before using this in a round.'}</p>
+          <blockquote className={highlighted ? 'highlighted' : ''}>{card.warrant || 'No warrant highlighted.'}</blockquote>
+          <button type="button" className="quiet-link" aria-expanded={expanded} onClick={() => setExpandedCards(current => ({ ...current, [card.id]: !expanded }))}>
+            {expanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}{expanded ? 'Hide' : 'Show'} full uncut text
+          </button>
+          {expanded && <p className="stimuli-fulltext">{card.fullText}</p>}
+          <footer>
+            <small>{card.usedIn.length ? `Used in: ${card.usedIn.join(', ')}` : 'Not used yet'}</small>
+            <button type="button" className="quiet-link" onClick={() => logCardUse(card.id)}>Log use</button>
+            {card.sourceUrl && <a href={card.sourceUrl} target="_blank" rel="noreferrer">Source ↗</a>}
+          </footer>
+        </article>;
+      })}</div> : <p className="stimuli-empty">No cards yet. Save a tagline with its citation and warrant to keep evidence honest.</p>}
     </section>
+      </TabsContent>
 
+      <TabsContent value="verify">
     <section className="stimuli-verify" aria-labelledby="stimuliVerifyTitle">
-      <div className="stimuli-section-head"><h3 id="stimuliVerifyTitle">Verify a source</h3><small>OpenAlex · CrossRef · Wikipedia · World Bank</small></div>
+      <div className="stimuli-section-head"><div><h3 id="stimuliVerifyTitle">Verify a source</h3><small>OpenAlex · CrossRef · Wikipedia · World Bank</small></div><Badge tone="muted">Live lookup</Badge></div>
       <div className="stimuli-verify-form">
         <input value={verifyQuery} onChange={event => setVerifyQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') void verify(); }} placeholder="A claim, paper title or country" aria-label="Source to verify" maxLength={200} />
         <button type="button" className="button secondary" onClick={() => void verify()} disabled={verifyBusy || verifyQuery.trim().length < 2}>{verifyBusy ? 'Checking…' : 'Verify'}</button>
@@ -222,7 +264,9 @@ export function StimuliDossier({ topic: suggestedTopic, accessToken, onForge }: 
         {!verified.results.length && !verified.errors.length && <p className="stimuli-empty">No results for that query.</p>}
       </div>}
     </section>
+      </TabsContent>
 
+      <TabsContent value="forge">
     <section className="stimuli-forge" aria-labelledby="stimuliForgeTitle">
       <div className="stimuli-section-head"><h3 id="stimuliForgeTitle">Forge a card from an excerpt</h3><small>Highlight text, then forge a Claim → Warrant → Impact card.</small></div>
       <textarea ref={excerptRef} value={excerpt} onChange={event => setExcerpt(event.target.value)} rows={5} maxLength={4000} placeholder="Paste an article excerpt, a judge comment or a speech transcript…" aria-label="Excerpt to forge from" />
@@ -242,5 +286,7 @@ export function StimuliDossier({ topic: suggestedTopic, accessToken, onForge }: 
         </div>
       </article>}
     </section>
+      </TabsContent>
+    </Tabs>
   </aside>;
 }

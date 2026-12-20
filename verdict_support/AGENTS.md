@@ -12,6 +12,9 @@ for the cloud path, and Python/Go helper runtimes.
   - `src/lib/dossier.ts` - evidence dossier helpers (YouTube parsing, balanced briefs, excerpt-to-card forging).
   - `src/lib/client-rbac.ts` - offline RBAC sandbox persisted through `resilientStorage` with an outbox.
   - `src/components/Arena.tsx` serves the standalone `/arena/:roomCode` route (resolved in `src/main.tsx`).
+  - `src/components/ui/` - shadcn-style primitives (Tabs, Dialog/Sheet, Popover, Tooltip, Badge, Table, Command) built on Radix, `cmdk` and `lucide-react`; styles live in `src/styles/editorial.css`.
+  - `src/components/CryptoIntegrityPanel.tsx` - the Tournament Command Center integrity tab: LSAG ring ballots, the ML-KEM-768 + X25519 motion vault, and the SHA3-256 sparse Merkle tabulation ledger.
+  - `docs/visual-audit/` - the Playwright route x viewport checklist and captured screenshots.
 - `server.mjs` - local dev server (SQLite + Vite middleware). Refuses to start when `VERCEL` is set.
 - `api/index.ts` - Vercel serverless entry; routing and handlers in `api/_lib/routes.ts` (`core.ts` router, `supabase.ts` auth/DB, `ai.ts` providers, `engines.ts` Go client + TS fallback).
 - `api/py/debate_analyzer.py` - native Vercel Python function (stdlib only; see `api/py/requirements.txt`).
