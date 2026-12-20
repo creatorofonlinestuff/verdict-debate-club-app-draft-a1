@@ -58,6 +58,25 @@ const segment = (name: string, minutes: number, options: Partial<ArenaSegment> =
   description: options.description,
 });
 
+const AP_FORMAT: ArenaFormat = {
+  id: 'ap',
+  name: 'Asian Parliamentary',
+  description: '3 speakers a side, 7-minute constructive speeches, 4-minute replies, POIs after the first minute.',
+  prepTimeSeconds: 900,
+  teams: 2,
+  speakersPerTeam: 3,
+  segments: [
+    segment('Prime Minister', 7, { poiAllowed: true, protectedTimeSeconds: 60, poiCloseBeforeEndSeconds: 60, description: 'Define the motion and present the proposition case.' }),
+    segment('Leader of Opposition', 7, { poiAllowed: true, protectedTimeSeconds: 60, poiCloseBeforeEndSeconds: 60, description: 'Respond and present the opposition case.' }),
+    segment('Deputy Prime Minister', 7, { poiAllowed: true, protectedTimeSeconds: 60, poiCloseBeforeEndSeconds: 60, description: 'Rebuild and extend the proposition.' }),
+    segment('Deputy Leader of Opposition', 7, { poiAllowed: true, protectedTimeSeconds: 60, poiCloseBeforeEndSeconds: 60, description: 'Clash and extend the opposition.' }),
+    segment('Government Whip', 7, { poiAllowed: true, protectedTimeSeconds: 60, poiCloseBeforeEndSeconds: 60, description: 'Summarise and crystallise the proposition.' }),
+    segment('Opposition Whip', 7, { poiAllowed: true, protectedTimeSeconds: 60, poiCloseBeforeEndSeconds: 60, description: 'Summarise and crystallise the opposition.' }),
+    segment('Government Reply', 4, { description: 'Biased summary from the proposition.' }),
+    segment('Opposition Reply', 4, { description: 'Biased summary from the opposition.' }),
+  ],
+};
+
 const MUN_FORMAT: ArenaFormat = {
   id: 'mun',
   name: 'Model United Nations',
@@ -106,15 +125,15 @@ const CUSTOM_DEFAULT: ArenaFormat = {
 const builtIn: Record<string, ArenaFormat> = {
   wsdc: fromShared('wsdc')!,
   bp: fromShared('bp')!,
+  ap: AP_FORMAT,
   pf: fromShared('pf')!,
   ld: fromShared('ld')!,
-  classroom: fromShared('classroom')!,
   mun: MUN_FORMAT,
   loksabha: LOKSABHA_FORMAT,
   custom: CUSTOM_DEFAULT,
 };
 
-export const ARENA_FORMAT_IDS = ['wsdc', 'bp', 'pf', 'mun', 'loksabha', 'custom'] as const;
+export const ARENA_FORMAT_IDS = ['wsdc', 'bp', 'ap', 'pf', 'ld', 'mun', 'loksabha', 'custom'] as const;
 
 export function arenaFormats(): ArenaFormat[] {
   return ARENA_FORMAT_IDS.map(id => builtIn[id]);

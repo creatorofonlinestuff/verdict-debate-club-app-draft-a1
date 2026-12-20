@@ -6,6 +6,7 @@ import {
 } from '../lib/arena';
 import { argumentStatuses, groundedExtension, normalizeFramework, preferredExtensions } from '../lib/dung';
 import { ResilientStorage } from '../lib/resilientStorage';
+import { RoundIntelligence } from './RoundIntelligence';
 
 type GraphArgument = { id: string; side: 'proposition' | 'opposition' | 'neutral' };
 type ArenaTeam = { id: string; name: string };
@@ -17,6 +18,7 @@ type PersistedArena = {
   graphArguments: GraphArgument[];
   attacks: [string, string][];
   transcript: string;
+  motion: string;
 };
 
 type SpeechRecognitionLike = {
@@ -66,6 +68,7 @@ export function Arena() {
   const [pois, setPois] = useState<{ id: string; name: string; at: number }[]>([]);
   const [acceptedPoi, setAcceptedPoi] = useState('');
   const [transcript, setTranscript] = useState('');
+  const [motion, setMotion] = useState('');
   const [interim, setInterim] = useState('');
   const [listening, setListening] = useState(false);
   const [speechError, setSpeechError] = useState('');
@@ -132,14 +135,15 @@ export function Arena() {
     if (Array.isArray(saved.graphArguments) && saved.graphArguments.length) setGraphArguments(saved.graphArguments.filter(item => item && typeof item.id === 'string').slice(0, 40));
     if (Array.isArray(saved.attacks)) setAttacks(saved.attacks.filter(pair => Array.isArray(pair) && pair.length === 2).slice(0, 160));
     if (typeof saved.transcript === 'string') setTranscript(saved.transcript.slice(0, 100_000));
+    if (typeof saved.motion === 'string') setMotion(saved.motion.slice(0, 300));
     setLoaded(true);
   }, [roomCode]);
 
   useEffect(() => {
     if (!loaded) return;
-    const payload: PersistedArena = { formatId, customSegments, teams, results, graphArguments, attacks, transcript };
+    const payload: PersistedArena = { formatId, customSegments, teams, results, graphArguments, attacks, transcript, motion };
     storage.write(roomCode, payload);
-  }, [loaded, roomCode, formatId, customSegments, teams, results, graphArguments, attacks, transcript]);
+  }, [loaded, roomCode, formatId, customSegments, teams, results, graphArguments, attacks, transcript, motion]);
 
   const ring = useCallback((kind: BellKind) => {
     try {
@@ -300,6 +304,9 @@ export function Arena() {
           <span className="arena-badge">{activeFormat.speakersPerTeam} speakers a side</span>
         </div>
       </section>
+      <label className="field arena-motion-field">Round motion
+        <input value={motion} onChange={event => setMotion(event.target.value)} maxLength={300} placeholder="This House would…" />
+      </label>
 
       <div className="arena-grid">
         <section className="arena-panel arena-clock-panel" aria-labelledby="arenaClockTitle">
@@ -386,6 +393,8 @@ export function Arena() {
           </div>
           {attacks.length > 0 && <div className="arena-attack-list">{attacks.map(([from, to]) => <span key={`${from}->${to}`}>{from} → {to}<button type="button" onClick={() => setAttacks(current => current.filter(pair => !(pair[0] === from && pair[1] === to)))} aria-label={`Remove attack ${from} to ${to}`}>×</button></span>)}</div>}
         </section>
+
+        <RoundIntelligence motion={motion} side="proposition" transcript={transcript} elapsedSeconds={Math.max(0, (segment?.durationSeconds ?? 0) - remaining)} framework={framework} speechNames={segments.map(item => item.name)} />
 
         <section className="arena-panel arena-standings-panel" aria-labelledby="arenaStandingsTitle">
           <div className="surface-heading"><div><p className="eyebrow">GLICKO-2 TOURNAMENT STANDINGS</p><h2 id="arenaStandingsTitle">Room standings</h2><p>Ratings update after every result; deviations shrink as evidence accumulates.</p></div></div>

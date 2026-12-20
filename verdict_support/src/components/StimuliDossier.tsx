@@ -5,6 +5,10 @@ import {
   DOSSIER_PROMPT, briefToTable, buildOfflineBrief, forgeArgument, parseAiBrief, parseYouTubeId, sanitizeClips,
   youTubeEmbedUrl, type DossierBrief, type DossierClip, type ForgedArgument,
 } from '../lib/dossier';
+import {
+  cardUsageWarnings, createEvidenceCard, markCardUsed, sanitizeCards, verifySources,
+  type EvidenceCard, type VerifyOutcome,
+} from '../lib/source-verify';
 
 const clipStorage = new ResilientStorage({ namespace: 'verdict-dossier', schemaVersion: 1 });
 
@@ -23,10 +27,16 @@ export function StimuliDossier({ topic: suggestedTopic, accessToken, onForge }: 
   const [clipUrl, setClipUrl] = useState('');
   const [clipTitle, setClipTitle] = useState('');
   const [clips, setClips] = useState<DossierClip[]>(() => sanitizeClips(clipStorage.read<unknown>('clips', []).data));
+  const [cards, setCards] = useState<EvidenceCard[]>(() => sanitizeCards(clipStorage.read<unknown>('cards', []).data));
+  const [cardDraft, setCardDraft] = useState({ tagline: '', citation: '', warrant: '', fullText: '', sourceUrl: '' });
+  const [verifyQuery, setVerifyQuery] = useState('');
+  const [verifyBusy, setVerifyBusy] = useState(false);
+  const [verified, setVerified] = useState<VerifyOutcome | null>(null);
   const excerptRef = useRef<HTMLTextAreaElement>(null);
 
   const effectiveTopic = topic.trim() || suggestedTopic || '';
   const table = useMemo(() => brief ? briefToTable(brief) : [], [brief]);
+  const usageWarnings = cardUsageWarnings(cards);
 
   async function generateBrief() {
     if (busy) return;
@@ -92,6 +102,39 @@ export function StimuliDossier({ topic: suggestedTopic, accessToken, onForge }: 
     clipStorage.write('clips', next);
   }
 
+  function addCard() {
+    const card = createEvidenceCard(cardDraft);
+    if (!card) { setNote('A tagline is required before a card can be saved.'); return; }
+    const next = [card, ...cards].slice(0, 60);
+    setCards(next);
+    clipStorage.write('cards', next);
+    setCardDraft({ tagline: '', citation: '', warrant: '', fullText: '', sourceUrl: '' });
+    setNote('Evidence card saved.');
+  }
+
+  function removeCard(id: string) {
+    const next = cards.filter(card => card.id !== id);
+    setCards(next);
+    clipStorage.write('cards', next);
+  }
+
+  function logCardUse(id: string) {
+    setCards(current => {
+      const next = current.map(card => card.id === id ? markCardUsed(card, `Speech ${card.usedIn.length + 1}`) : card);
+      clipStorage.write('cards', next);
+      return next;
+    });
+  }
+
+  async function verify() {
+    if (verifyBusy) return;
+    setVerifyBusy(true);
+    setVerified(null);
+    const outcome = await verifySources(verifyQuery);
+    setVerified(outcome);
+    setVerifyBusy(false);
+  }
+
   return <aside className="stimuli-dossier" aria-labelledby="stimuliDossierTitle">
     <header className="stimuli-dossier-head">
       <div><p className="eyebrow">EVIDENCE &amp; STIMULI DOSSIER</p><h2 id="stimuliDossierTitle">Build the case beside the flow.</h2></div>
@@ -133,6 +176,51 @@ export function StimuliDossier({ topic: suggestedTopic, accessToken, onForge }: 
         <div className="stimuli-clip-frame"><iframe src={youTubeEmbedUrl(clip.videoId)} title={clip.title} loading="lazy" allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowFullScreen /></div>
         <header><b>{clip.title}</b><button type="button" className="quiet-link" onClick={() => removeClip(clip.id)}>Remove</button></header>
       </article>)}</div> : <p className="stimuli-empty">No clips yet. Add a YouTube link to a debate round, speech or analysis.</p>}
+    </section>
+
+    <section className="stimuli-cards" aria-labelledby="stimuliCardsTitle">
+      <div className="stimuli-section-head"><h3 id="stimuliCardsTitle">Evidence cards</h3><small>Tagline · citation · warrant · full uncut text</small></div>
+      <div className="stimuli-card-form">
+        <input value={cardDraft.tagline} onChange={event => setCardDraft({ ...cardDraft, tagline: event.target.value })} placeholder="Tagline (the short claim)" aria-label="Card tagline" maxLength={160} />
+        <input value={cardDraft.citation} onChange={event => setCardDraft({ ...cardDraft, citation: event.target.value })} placeholder="Citation: Author (Year). Title. Publisher." aria-label="Card citation" maxLength={300} />
+        <textarea value={cardDraft.warrant} onChange={event => setCardDraft({ ...cardDraft, warrant: event.target.value })} rows={3} placeholder="Highlighted warrant text…" aria-label="Card warrant" maxLength={800} />
+        <textarea value={cardDraft.fullText} onChange={event => setCardDraft({ ...cardDraft, fullText: event.target.value })} rows={3} placeholder="Full uncut text (optional - defaults to the warrant)" aria-label="Card full text" maxLength={4000} />
+        <div className="stimuli-card-form-row">
+          <input value={cardDraft.sourceUrl} onChange={event => setCardDraft({ ...cardDraft, sourceUrl: event.target.value })} placeholder="Source URL (optional)" aria-label="Card source URL" maxLength={500} />
+          <button type="button" className="button secondary" onClick={addCard} disabled={!cardDraft.tagline.trim()}>Save card</button>
+        </div>
+      </div>
+      {usageWarnings.length > 0 && <ul className="stimuli-warnings">{usageWarnings.map(warning => <li key={`${warning.cardId}-${warning.warning}`}><b>{warning.tagline}</b> {warning.warning}</li>)}</ul>}
+      {cards.length ? <div className="stimuli-card-list">{cards.map(card => <article key={card.id}>
+        <header><b>{card.tagline}</b><button type="button" className="quiet-link" onClick={() => removeCard(card.id)}>Remove</button></header>
+        <p className="stimuli-card-citation">{card.citation || 'No citation yet - add one before using this in a round.'}</p>
+        <blockquote>{card.warrant || 'No warrant highlighted.'}</blockquote>
+        <details><summary>Full uncut text</summary><p>{card.fullText}</p></details>
+        <footer>
+          <small>{card.usedIn.length ? `Used in: ${card.usedIn.join(', ')}` : 'Not used yet'}</small>
+          <button type="button" className="quiet-link" onClick={() => logCardUse(card.id)}>Log use</button>
+          {card.sourceUrl && <a href={card.sourceUrl} target="_blank" rel="noreferrer">Source ↗</a>}
+        </footer>
+      </article>)}</div> : <p className="stimuli-empty">No cards yet. Save a tagline with its citation and warrant to keep evidence honest.</p>}
+    </section>
+
+    <section className="stimuli-verify" aria-labelledby="stimuliVerifyTitle">
+      <div className="stimuli-section-head"><h3 id="stimuliVerifyTitle">Verify a source</h3><small>OpenAlex · CrossRef · Wikipedia · World Bank</small></div>
+      <div className="stimuli-verify-form">
+        <input value={verifyQuery} onChange={event => setVerifyQuery(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') void verify(); }} placeholder="A claim, paper title or country" aria-label="Source to verify" maxLength={200} />
+        <button type="button" className="button secondary" onClick={() => void verify()} disabled={verifyBusy || verifyQuery.trim().length < 2}>{verifyBusy ? 'Checking…' : 'Verify'}</button>
+      </div>
+      {verified && <div className="stimuli-verify-results">
+        {verified.errors.length > 0 && <p className="stimuli-note">{verified.offline ? 'No network access - source verification is unavailable right now. Your cards, briefs and clips still work offline.' : `Some providers did not answer: ${verified.errors.join(' · ')}`}</p>}
+        {verified.results.map(result => <article key={result.id}>
+          <span className={`stimuli-provider ${result.provider.toLowerCase().replace(' ', '-')}`}>{result.provider}</span>
+          <b>{result.title}</b>
+          <small>{[result.byline, result.year].filter(Boolean).join(' · ')}</small>
+          {result.snippet && <p>{result.snippet}</p>}
+          {result.url && <a href={result.url} target="_blank" rel="noreferrer">Open source ↗</a>}
+        </article>)}
+        {!verified.results.length && !verified.errors.length && <p className="stimuli-empty">No results for that query.</p>}
+      </div>}
     </section>
 
     <section className="stimuli-forge" aria-labelledby="stimuliForgeTitle">

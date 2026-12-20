@@ -248,3 +248,40 @@
   .stimuli-brief-columns { grid-template-columns: 1fr; }
   .stimuli-clip-form { grid-template-columns: 1fr; }
 }
+
+/* ---- Evidence cards and source verification ---- */
+.stimuli-cards, .stimuli-verify { display: grid; gap: 8px; padding-top: 4px; border-top: 1px solid var(--line); }
+.stimuli-card-form { display: grid; gap: 5px; }
+.stimuli-card-form input, .stimuli-card-form textarea, .stimuli-verify-form input {
+  min-width: 0; width: 100%; border: 1px solid var(--line); border-radius: 10px; background: var(--field); color: var(--ink);
+  padding: 8px 10px; font: inherit; font-size: var(--vs-text-xs); line-height: 1.45;
+}
+.stimuli-card-form textarea { resize: vertical; }
+.stimuli-card-form input:focus, .stimuli-card-form textarea:focus, .stimuli-verify-form input:focus { outline: none; border-color: var(--brand); box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 16%, transparent); }
+.stimuli-card-form-row { display: flex; gap: 5px; }
+.stimuli-card-form-row input { flex: 1; }
+
+.stimuli-warnings { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.stimuli-warnings li { padding: 6px 8px; border: 1px solid var(--accent); border-radius: 8px; background: var(--accent-soft); font-size: 0.6rem; line-height: 1.45; }
+.stimuli-warnings b { color: var(--brand-strong); }
+
+.stimuli-card-list { display: grid; gap: 6px; }
+.stimuli-card-list article { display: grid; gap: 4px; padding: 8px 9px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-raised); }
+.stimuli-card-list header { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 0.7rem; }
+.stimuli-card-citation { margin: 0; font-family: var(--vs-font-mono); font-size: 0.55rem; color: var(--muted); }
+.stimuli-card-list blockquote { margin: 0; padding: 6px 8px; border-left: 3px solid var(--accent); background: var(--surface); border-radius: 0 8px 8px 0; font-size: 0.64rem; line-height: 1.5; }
+.stimuli-card-list details summary { cursor: pointer; font-size: 0.58rem; color: var(--brand-strong); font-weight: 700; }
+.stimuli-card-list details p { margin: 4px 0 0; font-size: 0.62rem; line-height: 1.5; color: var(--muted); }
+.stimuli-card-list footer { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 0.58rem; color: var(--muted); }
+.stimuli-card-list footer a { color: var(--brand-strong); font-weight: 700; }
+
+.stimuli-verify-form { display: flex; gap: 5px; }
+.stimuli-verify-form input { flex: 1; }
+.stimuli-verify-results { display: grid; gap: 5px; }
+.stimuli-verify-results article { display: grid; gap: 2px; padding: 8px 9px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-raised); font-size: 0.64rem; }
+.stimuli-provider { justify-self: start; padding: 1px 6px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--brand-strong); font-family: var(--vs-font-mono); font-size: 0.5rem; letter-spacing: 0.6px; text-transform: uppercase; }
+.stimuli-provider.world-bank { background: var(--accent-soft); border-color: var(--accent); }
+.stimuli-verify-results b { font-size: 0.68rem; }
+.stimuli-verify-results small { color: var(--muted); font-size: 0.56rem; }
+.stimuli-verify-results p { margin: 0; color: var(--muted); line-height: 1.45; }
+.stimuli-verify-results a { color: var(--brand-strong); font-size: 0.58rem; font-weight: 700; }

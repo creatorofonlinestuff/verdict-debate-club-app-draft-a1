@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { computeStandings, parseBallotLines, powerPair, seedBracket, type PairingResult, type TeamStanding } from '../lib/tournament';
+import { TournamentCommandCenter } from './TournamentCommandCenter';
 
 // Tournament tabulation room. The Go ballot engine is called when deployed;
 // the TypeScript mirror computes the same standings locally otherwise.
@@ -92,5 +93,6 @@ export function TournamentRoom() {
         </div>)}</div> : <p className="flow-muted">Add at least two teams to seed a bracket.</p>}
       </section>
     </div>
+    <TournamentCommandCenter teams={teams} standings={standings} ballots={parseBallotLines(ballotText)} />
   </section>;
 }

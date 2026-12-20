@@ -1,0 +1,269 @@
+{
+  "generatedBy": "scripts parity run from TypeScript engines",
+  "dung": {
+    "chain": {
+      "arguments": [
+        "a",
+        "b",
+        "c"
+      ],
+      "attacks": [
+        [
+          "a",
+          "b"
+        ],
+        [
+          "b",
+          "c"
+        ]
+      ],
+      "complete": [
+        [
+          "a",
+          "c"
+        ]
+      ],
+      "stable": [
+        [
+          "a",
+          "c"
+        ]
+      ],
+      "semiStable": [
+        "a",
+        "c"
+      ],
+      "preferred": [
+        [
+          "a",
+          "c"
+        ]
+      ]
+    },
+    "mutual": {
+      "arguments": [
+        "a",
+        "b"
+      ],
+      "attacks": [
+        [
+          "a",
+          "b"
+        ],
+        [
+          "b",
+          "a"
+        ]
+      ],
+      "complete": [
+        [],
+        [
+          "a"
+        ],
+        [
+          "b"
+        ]
+      ],
+      "stable": [
+        [
+          "a"
+        ],
+        [
+          "b"
+        ]
+      ],
+      "semiStable": [
+        "a"
+      ]
+    }
+  },
+  "vaf": {
+    "values": {
+      "a": "equity",
+      "b": "security"
+    },
+    "audiences": [
+      {
+        "id": "rights",
+        "name": "Rights-first",
+        "values": [
+          "dignity",
+          "equity",
+          "security",
+          "prosperity"
+        ]
+      },
+      {
+        "id": "security",
+        "name": "Security-first",
+        "values": [
+          "security",
+          "prosperity",
+          "dignity",
+          "equity"
+        ]
+      }
+    ],
+    "groundedRights": [
+      "a"
+    ],
+    "groundedSecurity": [
+      "b"
+    ]
+  },
+  "impact": {
+    "chain": {
+      "link": 0.5,
+      "internalLink": 0.5,
+      "brink": 1,
+      "magnitude": 100,
+      "timeframeYears": 1
+    },
+    "utility": 25,
+    "updated": 0.8
+  },
+  "clash": {
+    "opponent": "AI improves learning outcomes in schools",
+    "response": "AI in schools improves outcomes for students",
+    "vocabulary": [
+      "ai",
+      "improves",
+      "learning",
+      "outcomes",
+      "in",
+      "schools",
+      "for",
+      "students"
+    ],
+    "divergence": 0.182
+  },
+  "entropy": {
+    "text": "alpha beta alpha beta",
+    "entropy": 1,
+    "previous": [
+      "The proposition claims that funding reduces harm because access improves outcomes."
+    ],
+    "current": "The extension turns to enforcement capacity: inspectors are underfunded and capture favours incumbents.",
+    "novelty": {
+      "entropy": 3.17,
+      "conditionalEntropy": 3.17,
+      "novelty": 1,
+      "redundancy": 0,
+      "repeatedPhrases": [],
+      "verdict": "fresh extension"
+    }
+  },
+  "ratings": {
+    "input": [
+      {
+        "mu": 25,
+        "sigma": 8.333333333333334
+      },
+      {
+        "mu": 25,
+        "sigma": 8.333333333333334
+      },
+      {
+        "mu": 25,
+        "sigma": 8.333333333333334
+      },
+      {
+        "mu": 25,
+        "sigma": 8.333333333333334
+      }
+    ],
+    "order": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "output": [
+      {
+        "mu": 25.45,
+        "sigma": 8.08
+      },
+      {
+        "mu": 25.25,
+        "sigma": 8.08
+      },
+      {
+        "mu": 24.95,
+        "sigma": 8.08
+      },
+      {
+        "mu": 24.35,
+        "sigma": 8.08
+      }
+    ]
+  },
+  "mfrm": {
+    "scores": [
+      {
+        "judge": "strict",
+        "speaker": "s1",
+        "score": 70
+      },
+      {
+        "judge": "strict",
+        "speaker": "s2",
+        "score": 72
+      },
+      {
+        "judge": "lenient",
+        "speaker": "s1",
+        "score": 80
+      },
+      {
+        "judge": "lenient",
+        "speaker": "s2",
+        "score": 82
+      }
+    ],
+    "severity": {
+      "strict": -5,
+      "lenient": 5
+    }
+  },
+  "btl": {
+    "matches": [
+      {
+        "prop": "a",
+        "opp": "b",
+        "winner": "prop"
+      },
+      {
+        "prop": "a",
+        "opp": "b",
+        "winner": "prop"
+      },
+      {
+        "prop": "a",
+        "opp": "b",
+        "winner": "prop"
+      }
+    ],
+    "sideBias": 1.503
+  },
+  "minimax": {
+    "payoff": [
+      [
+        1,
+        -1
+      ],
+      [
+        -1,
+        1
+      ]
+    ],
+    "value": 0,
+    "rowStrategy": [
+      0.5,
+      0.5
+    ],
+    "colStrategy": [
+      0.5,
+      0.5
+    ]
+  }
+}
