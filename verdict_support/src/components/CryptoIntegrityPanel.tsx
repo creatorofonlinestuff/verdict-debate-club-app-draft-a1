@@ -10,6 +10,7 @@ import {
 } from '../lib/crypto/hybrid-vault';
 import { TabulationLedger, verifyMerkleProof } from '../lib/crypto/merkle-ledger';
 import { Badge, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Tabs, TabsContent, TabsList, TabsTrigger } from './ui';
+import { CalcPopover } from './CalcPopover';
 
 type RoomRecord = { room: number; proposition: string; opposition: string; judge: string };
 
@@ -145,6 +146,7 @@ export function CryptoIntegrityPanel({ rooms, judges, round }: { rooms: RoomReco
             <TableCell>{verifyRing(signature) ? <Badge tone="success">valid</Badge> : <Badge tone="danger">invalid</Badge>}</TableCell>
           </TableRow>)}</TableBody>
         </Table>}
+        <CalcPopover formula="L_i = s_i·G + c_i·P_i · R_i = s_i·Hp(P_i) + c_i·I · c_i+1 = H(messageHash ‖ L_i ‖ R_i ‖ i)" title="How ring signatures are calculated">The judge proves membership in the ring without naming themselves: a challenge chain wraps the ring and closes only if the signer knew one secret. The key image I = x·Hp(P) is deterministic, so two ballots from the same judge collide without unmasking them.</CalcPopover>
       </TabsContent>
 
       <TabsContent value="vault">
@@ -166,6 +168,7 @@ export function CryptoIntegrityPanel({ rooms, judges, round }: { rooms: RoomReco
         {vaultNote && <p className="crypto-note" role="status">{vaultNote}</p>}
         {sealed && <pre className="crypto-output" aria-label="Sealed vault JSON">{JSON.stringify(sealed, null, 2)}</pre>}
         {unlocked && <div className="crypto-unlocked"><Badge tone="success">Unlocked</Badge><p>{unlocked}</p></div>}
+        <CalcPopover formula="key = HKDF-SHA3( X25519(sk, ephPk) ‖ ML-KEM-768 shared, salt = SHA3(ephPk ‖ kemCt), info = 'verdict-motion-vault-v1' )" title="How the motion vault is sealed">Two independent KEMs produce one 256-bit key: a classical X25519 exchange and a post-quantum ML-KEM-768 encapsulation. Breaking the seal requires breaking both. XChaCha20-Poly1305 encrypts the motion and authenticates its label as associated data, so a swapped label fails to open.</CalcPopover>
       </TabsContent>
 
       <TabsContent value="ledger">
@@ -192,6 +195,7 @@ export function CryptoIntegrityPanel({ rooms, judges, round }: { rooms: RoomReco
             <p>{proofValid ? 'Re-walking the 256 sibling hashes from the leaf reproduces the published root.' : 'The recomputed root no longer matches: the record was altered after tabulation.'}</p>
           </div>
         </> : <p className="command-empty">Tabulate a round first - rooms become ledger leaves.</p>}
+        <CalcPopover formula="leaf = SHA3-256(0x00 ‖ keyHash ‖ valueHash) · node = SHA3-256(0x01 ‖ left ‖ right) · root = level 256" title="How the tabulation root is computed">Every room result is a leaf at the 256-bit path of its key hash, so the root commits to the whole round. An inclusion proof carries one sibling per level; recomputing upward must reproduce the published root exactly, which is why a single altered record is detected.</CalcPopover>
       </TabsContent>
     </Tabs>
   </section>;

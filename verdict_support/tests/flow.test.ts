@@ -5,6 +5,7 @@ import {
   createFlowCard,
   deliveryMetrics,
   detectFallacies,
+  extractClaimsFromSpeech,
   flowColumns,
   sideOfSegment,
   summarizeFlow,
@@ -112,4 +113,24 @@ test('the clash graph links rebuttals to the opposing argument they answer', () 
   assert.equal(dropped?.kind, 'dropped');
   assert.equal(dropped?.from, cards[0].id);
   assert.equal(graph.edges.find(edge => edge.to === cards[2].id)?.from, cards[1].id, 'the reply answers the rebuttal');
+});
+
+test('speech extraction separates claims from their warrants', () => {
+  const points = extractClaimsFromSpeech(
+    'This House should ban single-use plastics. Because marine ecosystems absorb microplastics for decades. ' +
+    'However the policy is costly for small vendors. The evidence from coastal surveys shows the cost is recoverable within three years.',
+    { side: 'proposition' },
+  );
+  assert.ok(points.length >= 3);
+  assert.equal(points[0].kind, 'claim');
+  assert.equal(points[1].kind, 'warrant');
+  assert.equal(points[1].supports, points[0].id, 'the warrant is linked to the claim it follows');
+  assert.equal(points.find(point => point.text.includes('However'))?.side, 'opposition', 'opposition cues flip the side');
+});
+
+test('speech extraction is bounded and ignores fragments', () => {
+  const speech = Array.from({ length: 40 }, (_, index) => `Argument ${index + 1} is that this policy improves the outcome for students.`).join(' ');
+  assert.equal(extractClaimsFromSpeech(speech, { maxPoints: 5 }).length, 5);
+  assert.deepEqual(extractClaimsFromSpeech('Too short. Yes. No.', { side: 'proposition' }), []);
+  assert.deepEqual(extractClaimsFromSpeech('', {}), []);
 });

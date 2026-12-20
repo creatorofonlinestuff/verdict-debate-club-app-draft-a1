@@ -15,6 +15,16 @@ Screenshots from the Playwright run are stored in `screens/` (desktop
 
 Themes checked on Home and Arena: `parchment`, `velvet`, `linen`, `espresso`.
 
+## Latest capture (auto-extract, grading guide, crypto popovers)
+
+- `screens/arena-extract-desktop.png` - the Speech Editor after
+  "Auto-extract claims & warrants" (4 points in the matrix, 7 graph nodes).
+- `screens/arena-grading-mobile.png` - the Grading guide at 390x844; the
+  speaker-role column keeps full names ("Prime Minister", "Leader of
+  Opposition" for AP) and the table scrolls instead of truncating.
+- `screens/tournament-crypto-popover-desktop.png` - the Integrity tab with a
+  "How ring signatures are calculated" popover open.
+
 ## Flaws found and fixed in this audit
 
 - On screens narrower than 560px the workspace nav hid every item after the

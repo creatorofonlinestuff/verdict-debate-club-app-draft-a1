@@ -3,7 +3,9 @@ import { localApi } from '../lib/local-api';
 import { startDictation } from '../lib/speech';
 import { fillerDensity, speakingRate } from '../lib/models/prosody';
 import { buildSparringPrompt, buildWhipDrill, generateLivePois, parseSparringReply, weakestLink, type LivePoi, type WhipDrill } from '../lib/models/sparring';
+import { clashAnalysis } from '../lib/models/clash';
 import { CalcPopover } from './CalcPopover';
+import { Badge, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui';
 
 const SPEECH_LENGTHS = [120, 180, 240, 300, 420];
 
@@ -38,6 +40,12 @@ export function SparringRoom({ motion, side, accessToken }: { motion: string; si
   const [aiNote, setAiNote] = useState('');
   const [aiBusy, setAiBusy] = useState(false);
   const [drills, setDrills] = useState<WhipDrill[]>([]);
+  const [mode, setMode] = useState<'speech' | 'drill'>('speech');
+  const [drillRunning, setDrillRunning] = useState(false);
+  const [drillElapsed, setDrillElapsed] = useState(0);
+  const [drillPoi, setDrillPoi] = useState<LivePoi | null>(null);
+  const [drillAnswer, setDrillAnswer] = useState('');
+  const [drillLog, setDrillLog] = useState<{ id: number; question: string; answer: string; responsiveness: number; verdict: string }[]>([]);
   const dictation = useRef<{ stop: () => void } | null>(null);
 
   const elapsed = Math.max(0, speechSeconds - remaining);
@@ -73,6 +81,21 @@ export function SparringRoom({ motion, side, accessToken }: { motion: string; si
   }, [elapsed, running, transcript]);
 
   useEffect(() => () => dictation.current?.stop(), []);
+
+  // Live drill clock and a fresh POI every twelve seconds.
+  useEffect(() => {
+    if (!drillRunning) return;
+    const id = window.setInterval(() => setDrillElapsed(value => value + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [drillRunning]);
+
+  useEffect(() => {
+    if (!drillRunning || drillElapsed === 0 || drillElapsed % 12 !== 0) return;
+    const source = transcript.trim() || motion || 'A practice motion on public transport funding';
+    const generated = generateLivePois(source, 4);
+    setDrillPoi(generated[drillLog.length % Math.max(1, generated.length)] ?? null);
+    bell();
+  }, [drillElapsed, drillRunning, transcript, motion, drillLog.length]);
 
   function toggleListening() {
     if (listening) { dictation.current?.stop(); dictation.current = null; setListening(false); return; }
@@ -125,10 +148,23 @@ export function SparringRoom({ motion, side, accessToken }: { motion: string; si
     }
   }
 
+  function answerDrill() {
+    if (!drillPoi || !drillAnswer.trim()) return;
+    const analysis = clashAnalysis(drillPoi.question, drillAnswer);
+    setDrillLog(current => [{ id: Date.now(), question: drillPoi.question, answer: drillAnswer.trim(), responsiveness: analysis.responsiveness, verdict: analysis.verdict }, ...current].slice(0, 12));
+    setDrillAnswer('');
+    setDrillPoi(null);
+  }
+
   return <section className="arena-panel sparring-room" aria-labelledby="sparringRoomTitle">
     <div className="surface-heading">
       <div><p className="eyebrow">PRACTICE SPARRING ROOM</p><h2 id="sparringRoomTitle">Deliver a speech, take live POIs, then drill.</h2><p>Speak or type. POIs target your weakest link every 30 seconds; the whip drill turns unanswered claims into rebuttal cards.</p></div>
       <span className={`arena-phase ${running ? 'live' : 'paused'}`}>{running ? `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, '0')} spoken` : 'READY'}</span>
+    </div>
+
+    <div className="sparring-mode" role="tablist" aria-label="Sparring mode">
+      <button type="button" role="tab" aria-selected={mode === 'speech'} className={mode === 'speech' ? 'selected' : ''} onClick={() => setMode('speech')}>Speech practice</button>
+      <button type="button" role="tab" aria-selected={mode === 'drill'} className={mode === 'drill' ? 'selected' : ''} onClick={() => setMode('drill')}>Live AI Sparring &amp; POI drill</button>
     </div>
 
     <div className="sparring-grid">
@@ -167,6 +203,36 @@ export function SparringRoom({ motion, side, accessToken }: { motion: string; si
         <CalcPopover formula="weakest = argmin(mechanism + evidence + stakeholder + weighing signals)" title="How live POIs are chosen">Every sentence is scored for causal connectives, evidence words, named stakeholders and weighing language. The lowest-scoring sentence gets a targeted question, so you practise answering the point you would actually struggle with.</CalcPopover>
       </aside>
     </div>
+
+    {mode === 'drill' && <section className="sparring-live-drill" aria-labelledby="sparringLiveDrillTitle">
+      <div className="surface-heading"><div><p className="eyebrow">LIVE AI SPARRING &amp; POI DRILL</p><h3 id="sparringLiveDrillTitle">Take a POI every twelve seconds.</h3><p>Answer the question, paste your answer, and the clash model scores how directly you engaged the premise.</p></div>
+        <button type="button" className="button primary" onClick={() => { setDrillRunning(value => !value); if (!drillRunning) { setDrillElapsed(0); setDrillPoi(null); } }}>{drillRunning ? 'End drill' : 'Start drill'}</button>
+      </div>
+      <div className="sparring-live-grid">
+        <div className="sparring-clock">
+          <b>{Math.floor(drillElapsed / 60)}:{String(drillElapsed % 60).padStart(2, '0')}</b>
+          <div className="arena-clock-bar" aria-hidden="true"><i style={{ width: `${((drillElapsed % 12) / 12) * 100}%` }} /></div>
+          <div className="sparring-clock-meta"><span>{drillLog.length} answered · {drillRunning ? 'drill live' : 'paused'}</span><span>POI every 12s</span></div>
+        </div>
+        <div className="sparring-poi ai">
+          <span className="sparring-poi-time">POI</span>
+          <p>{drillPoi?.question ?? (drillRunning ? 'Watching your last answer for the weakest link…' : 'Start the drill to receive a targeted POI.')}</p>
+          {drillPoi && <small>On: {drillPoi.target}</small>}
+          <textarea rows={3} value={drillAnswer} onChange={event => setDrillAnswer(event.target.value)} maxLength={1200} placeholder="Your answer: concede the premise, then respond to it…" aria-label="Answer to the POI" />
+          <button type="button" className="button secondary" onClick={answerDrill} disabled={!drillPoi || !drillAnswer.trim()}>Answer &amp; score</button>
+        </div>
+      </div>
+      {drillLog.length > 0 && <Table aria-label="POI drill log">
+        <TableHeader><TableRow><TableHead>POI</TableHead><TableHead>Your answer</TableHead><TableHead className="numeric">Clash</TableHead><TableHead>Verdict</TableHead></TableRow></TableHeader>
+        <TableBody>{drillLog.map(item => <TableRow key={item.id}>
+          <TableCell>{item.question}</TableCell>
+          <TableCell>{item.answer}</TableCell>
+          <TableCell className="numeric">{item.responsiveness}</TableCell>
+          <TableCell><Badge tone={item.responsiveness >= 0.6 ? 'success' : item.responsiveness >= 0.35 ? 'warning' : 'danger'}>{item.verdict}</Badge></TableCell>
+        </TableRow>)}</TableBody>
+      </Table>}
+      <CalcPopover formula="clash = 1 − JS(P_poi ‖ P_answer), weighted by BM25 term overlap" title="How the drill scores answers">Your answer is tokenised against the POI: shared core terms raise the score and drifting to unrelated vocabulary lowers it. The verdict bands the responsiveness so you can see whether you met the premise or talked past it.</CalcPopover>
+    </section>}
 
     {drills.length > 0 && <section className="sparring-drill" aria-labelledby="sparringDrillTitle">
       <div className="surface-heading"><div><p className="eyebrow">POST-SPEECH DRILL</p><h3 id="sparringDrillTitle">Whip &amp; rebuttal drill</h3><p>Dropped claims become rebuttal cards with a ready whip line.</p></div></div>

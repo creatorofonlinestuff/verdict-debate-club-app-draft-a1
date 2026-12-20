@@ -251,3 +251,50 @@ export function deliveryMetrics(transcript: string, durationSeconds: number): De
     repeatedWords: [...frequencies.entries()].filter(([, count]) => count >= 3).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([word, count]) => ({ word, count })),
   };
 }
+
+/** One extracted speech point, ready for the flow matrix and the Dung graph. */
+export type ExtractedSpeechPoint = {
+  id: string;
+  kind: 'claim' | 'warrant';
+  text: string;
+  side: FlowSide;
+  sentence: number;
+  supports: string | null;
+};
+
+const CLAIM_CUES = /\b(we (?:should|must|will|would|argue|contend|propose)|this house|the (?:key|point|problem|solution|reason|impact)|it is (?:clear|evident)|there (?:is|are)|therefore|thus|hence)\b/i;
+const WARRANT_CUES = /\b(because|since|as a result|for example|for instance|evidence|data|study|report|survey|research|statistic|according to|which means|this shows|leads to|results in|so that)\b/i;
+const OPPOSITION_CUES = /\b(however|but|yet|counter|opposition|flawed|fails|wrong|costly|risk|harm|unless|although)\b/i;
+const PROPOSITION_CUES = /\b(should|must|benefit|protect|improve|solution|we propose|this house believes)\b/i;
+
+/**
+ * Split a pasted or dictated speech into claim and warrant points.
+ * Warrants are attached to the claim they follow so the flow matrix can link
+ * answers, and the ids are stable for the same sentence text.
+ */
+export function extractClaimsFromSpeech(text: string, options: { side?: FlowSide; maxPoints?: number } = {}): ExtractedSpeechPoint[] {
+  const maxPoints = Math.max(1, Math.min(24, options.maxPoints ?? 10));
+  const baseSide = options.side ?? 'neutral';
+  const sentences = String(text ?? '')
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map(sentence => sentence.replace(/\s+/g, ' ').trim())
+    .filter(sentence => sentence.split(/\s+/).length >= 4)
+    .slice(0, 80);
+  const points: ExtractedSpeechPoint[] = [];
+  let lastClaim: ExtractedSpeechPoint | null = null;
+  for (let index = 0; index < sentences.length && points.length < maxPoints; index += 1) {
+    const sentence = sentences[index].slice(0, 200);
+    const side: FlowSide = OPPOSITION_CUES.test(sentence) && !PROPOSITION_CUES.test(sentence)
+      ? 'opposition'
+      : PROPOSITION_CUES.test(sentence) ? 'proposition' : baseSide;
+    if (lastClaim && WARRANT_CUES.test(sentence)) {
+      points.push({ id: `W${index + 1}: ${sentence.slice(0, 60)}`, kind: 'warrant', text: sentence, side: lastClaim.side, sentence: index, supports: lastClaim.id });
+      continue;
+    }
+    if (!CLAIM_CUES.test(sentence) && sentence.split(/\s+/).length < 6) continue;
+    const point: ExtractedSpeechPoint = { id: `C${index + 1}: ${sentence.slice(0, 60)}`, kind: 'claim', text: sentence, side, sentence: index, supports: null };
+    points.push(point);
+    lastClaim = point;
+  }
+  return points;
+}

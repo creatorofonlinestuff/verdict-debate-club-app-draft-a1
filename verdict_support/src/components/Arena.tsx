@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Bell, BellOff, BellRing, ClipboardCopy, Mic, MicOff, Pause, Play, Plus, RotateCcw, Scale, Share2, ShieldCheck,
+  Bell, BellOff, BellRing, ClipboardCopy, ClipboardList, Mic, MicOff, Pause, Play, Plus, RotateCcw, Scale, Share2, ShieldCheck,
   SkipBack, SkipForward, Timer, Trash2, Trophy, Users,
 } from 'lucide-react';
+import { sideOfSegment } from '../lib/flow';
 import {
   ARENA_FORMAT_IDS, arenaFormats, arenaStandings, bellsBetween, formatClock, getArenaFormat, isProtectedWindow,
   protectedSecondsLeft, roomCodeFromPath, totalFloorSeconds, updateArenaRatings, type ArenaResult, type ArenaSegment,
@@ -295,6 +296,22 @@ export function Arena() {
     setAttacks(current => current.some(([from, to]) => from === attackFrom && to === attackTo) ? current : [...current, [attackFrom, attackTo]]);
   }
 
+  function absorbExtracted(points: { id: string; side: 'proposition' | 'opposition' | 'neutral'; speech: number }[]) {
+    const known = new Set(graphArguments.map(item => item.id));
+    const added: GraphArgument[] = points.filter(point => !known.has(point.id)).map(point => ({ id: point.id, side: point.side, speech: point.speech }));
+    if (!added.length) return;
+    setGraphArguments(current => [...current, ...added].slice(-40));
+    setAttacks(current => {
+      const pairs = new Set(current.map(([from, to]) => `${from}->${to}`));
+      const next = [...current];
+      for (const point of added) {
+        const opponent = [...graphArguments, ...added].find(item => item.id !== point.id && item.side !== point.side && item.side !== 'neutral');
+        if (opponent && !pairs.has(`${point.id}->${opponent.id}`)) { next.push([point.id, opponent.id]); pairs.add(`${point.id}->${opponent.id}`); }
+      }
+      return next.slice(-160);
+    });
+  }
+
   function addTeam() {
     const name = teamName.trim().slice(0, 60);
     if (!name) return;
@@ -483,7 +500,7 @@ export function Arena() {
           {attacks.length > 0 && <div className="arena-attack-list">{attacks.map(([from, to]) => <span key={`${from}->${to}`}>{from} → {to}<button type="button" onClick={() => setAttacks(current => current.filter(pair => !(pair[0] === from && pair[1] === to)))} aria-label={`Remove attack ${from} to ${to}`}><Trash2 size={11} /></button></span>)}</div>}
         </section>
 
-        <RoundIntelligence motion={motion} side="proposition" transcript={transcript} elapsedSeconds={Math.max(0, (segment?.durationSeconds ?? 0) - remaining)} framework={framework} speechNames={segments.map(item => item.name)} />
+        <RoundIntelligence motion={motion} side="proposition" transcript={transcript} elapsedSeconds={Math.max(0, (segment?.durationSeconds ?? 0) - remaining)} framework={framework} speechNames={segments.map(item => item.name)} onExtractArguments={absorbExtracted} />
 
         <SparringRoom motion={motion} side="proposition" />
 
@@ -504,6 +521,23 @@ export function Arena() {
             <input value={teamName} onChange={event => setTeamName(event.target.value)} placeholder="Add a team name" maxLength={60} aria-label="New team name" />
             <button className="button secondary" type="submit" disabled={!teamName.trim()}>Add team</button>
           </form>
+        </section>
+
+        <section className="arena-panel arena-grading-panel" aria-labelledby="arenaGradingTitle">
+          <div className="surface-heading"><div><p className="eyebrow"><ClipboardList size={11} /> GRADING GUIDE</p><h2 id="arenaGradingTitle">Speaker roles &amp; what judges weigh</h2><p>Every role in {activeFormat.name} with its side, clock and grading focus - full names, never truncated.</p></div><Badge tone="muted">{segments.length} speeches</Badge></div>
+          <Table aria-label="Grading guide">
+            <TableHeader><TableRow><TableHead className="role-column">Speaker role</TableHead><TableHead>Side</TableHead><TableHead className="numeric">Clock</TableHead><TableHead className="numeric">Protected</TableHead><TableHead>Grading focus</TableHead></TableRow></TableHeader>
+            <TableBody>{segments.map((item, index) => {
+              const itemSide = sideOfSegment(item.name);
+              return <TableRow key={`${item.name}-${index}`}>
+                <TableCell className="role-cell">{item.name}</TableCell>
+                <TableCell><Badge tone={itemSide === 'proposition' ? 'brand' : itemSide === 'opposition' ? 'warning' : 'muted'}>{itemSide === 'neutral' ? 'floor' : itemSide === 'proposition' ? 'prop' : 'opp'}</Badge></TableCell>
+                <TableCell className="numeric">{formatClock(item.durationSeconds)}</TableCell>
+                <TableCell className="numeric">{item.protectedTimeSeconds ? `${item.protectedTimeSeconds}s` : '–'}</TableCell>
+                <TableCell>{item.description}</TableCell>
+              </TableRow>;
+            })}</TableBody>
+          </Table>
         </section>
 
         {formatId === 'custom' && <section className="arena-panel arena-setup-panel" aria-labelledby="arenaSetupTitle">

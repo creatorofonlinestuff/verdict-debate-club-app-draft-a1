@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, type ReactNode } from 'react';
-import { Activity, AudioLines, Bell, CircleAlert, Crosshair, Gauge, GitBranch, MessageSquare, Network, Scale, Sparkles, Target, Timer, Waves } from 'lucide-react';
+import { Activity, AudioLines, Bell, CircleAlert, Crosshair, Gauge, GitBranch, MessageSquare, Network, Scale, Sparkles, Target, Timer, Waves, Wand2 } from 'lucide-react';
 import { localApi } from '../lib/local-api';
 import type { ArgumentationFramework } from '../lib/dung';
 import { semiStableExtension, stableExtensions } from '../lib/dung';
@@ -12,6 +12,7 @@ import { fillerDensity, prosodySummary, speakingRate } from '../lib/models/proso
 import { cadenceReport } from '../lib/models/readability';
 import { scoreRubric, toSpeakerPoints } from '../lib/models/rubric';
 import { buildSparringPrompt, offlineCounterCases, parseSparringReply, poiWindowAdvice } from '../lib/models/sparring';
+import { extractClaimsFromSpeech } from '../lib/flow';
 import { CalcPopover } from './CalcPopover';
 
 type FlowTag = 'Claim' | 'Warrant' | 'Impact' | 'Rebuttal' | 'POI' | 'Dropped';
@@ -38,13 +39,14 @@ function Metric({ icon, label, value, hint, formula, title, children }: {
   </div>;
 }
 
-export function RoundIntelligence({ motion, side, transcript, elapsedSeconds, framework, speechNames }: {
+export function RoundIntelligence({ motion, side, transcript, elapsedSeconds, framework, speechNames, onExtractArguments }: {
   motion: string;
   side: 'proposition' | 'opposition';
   transcript: string;
   elapsedSeconds: number;
   framework: ArgumentationFramework;
   speechNames: string[];
+  onExtractArguments?: (points: { id: string; side: 'proposition' | 'opposition' | 'neutral'; speech: number }[]) => void;
 }) {
   const [entries, setEntries] = useState<FlowEntry[]>([]);
   const [matrixFilter, setMatrixFilter] = useState<{ tag: FlowTag | ''; speech: number }>({ tag: '', speech: -1 });
@@ -53,6 +55,8 @@ export function RoundIntelligence({ motion, side, transcript, elapsedSeconds, fr
   const [speech, setSpeech] = useState(0);
   const [entrySide, setEntrySide] = useState<'proposition' | 'opposition'>(side);
   const [parentId, setParentId] = useState('');
+  const [speechDraft, setSpeechDraft] = useState('');
+  const [extractNote, setExtractNote] = useState('');
   const [sparringReply, setSparringReply] = useState('');
   const [sparringBusy, setSparringBusy] = useState(false);
   const [acoustic, setAcoustic] = useState<ReturnType<typeof prosodySummary> | null>(null);
@@ -93,6 +97,31 @@ export function RoundIntelligence({ motion, side, transcript, elapsedSeconds, fr
     setEntries(current => [...current, { id: `flow${shortId()}`, speech, side: entrySide, tag, text, parentId: parentId || null }].slice(-120));
     setEntryText('');
     setParentId('');
+  }
+
+  function extractSpeech() {
+    const source = speechDraft.trim();
+    if (!source) { setExtractNote('Paste or dictate a speech first.'); return; }
+    const points = extractClaimsFromSpeech(source, { side: entrySide, maxPoints: 12 });
+    if (!points.length) { setExtractNote('No claim-like sentences found. Add a stance sentence or a reason.'); return; }
+    const idByPoint = new Map<string, string>();
+    const created: FlowEntry[] = points.map(point => {
+      const id = `auto${shortId()}`;
+      idByPoint.set(point.id, id);
+      return {
+        id,
+        speech,
+        side: point.side === 'opposition' ? 'opposition' : 'proposition',
+        tag: point.kind === 'warrant' ? 'Warrant' : 'Claim',
+        text: point.text,
+        parentId: point.supports ? idByPoint.get(point.supports) ?? null : null,
+      };
+    });
+    const known = new Set(entries.map(entry => entry.text.toLowerCase()));
+    const fresh = created.filter(entry => !known.has(entry.text.toLowerCase()));
+    setEntries(current => [...current, ...fresh].slice(-120));
+    setExtractNote(`${fresh.length} new points extracted into the matrix and the argument map.`);
+    onExtractArguments?.(points.map(point => ({ id: point.id, side: point.side, speech })));
   }
 
   async function startSparring() {
@@ -173,6 +202,17 @@ export function RoundIntelligence({ motion, side, transcript, elapsedSeconds, fr
           <select value={parentId} onChange={event => setParentId(event.target.value)} aria-label="Answers which argument?"><option value="">Standalone</option>{entries.slice(-30).map(entry => <option key={entry.id} value={entry.id}>{entry.tag}: {entry.text.slice(0, 40)}</option>)}</select>
           <button className="button secondary" type="submit" disabled={!entryText.trim()}>Add</button>
         </form>
+        <div className="ri-speech-editor">
+          <div className="ri-speech-editor-head">
+            <span className="editorial-kicker">Speech editor</span>
+            <button type="button" className="quiet-link" onClick={() => setSpeechDraft(transcript)} disabled={!transcript.trim()}>Load live transcript</button>
+          </div>
+          <textarea rows={3} value={speechDraft} onChange={event => setSpeechDraft(event.target.value)} maxLength={20000} placeholder="Paste or dictate a speech here - the extractor pulls claims and warrants into the matrix and the argument map." aria-label="Speech editor" />
+          <div className="ri-actions">
+            <button type="button" className="button primary" onClick={extractSpeech}><Wand2 size={14} />Auto-extract claims &amp; warrants</button>
+            <span className="ri-note">{extractNote || 'Extraction links each warrant to the claim it follows.'}</span>
+          </div>
+        </div>
         <div className="ri-matrix" role="table" aria-label="Clash flow matrix">
           <div className="ri-matrix-row head" role="row">
             <span role="columnheader">Clash</span>
