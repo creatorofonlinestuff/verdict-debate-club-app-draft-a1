@@ -776,14 +776,24 @@ function AuthLayout({ children }: { children: React.ReactNode }) {
   return <main className="auth-shell">
     <section className="brand-panel" aria-label="Verdict Support introduction">
       <a className="brand-lockup" href="#" aria-label="Verdict Support"><span className="brand-glyph">V<span>•</span></span><span><b>verdict</b><small>SUPPORT</small></span></a>
-      <div className="brand-copy"><p className="eyebrow light">A SPACE TO GROW YOUR VOICE</p><h1>Make your next<br />argument <em>stronger.</em></h1><p className="brand-subtitle">Build the skills behind thoughtful debate, one reflection and one useful next step at a time.</p>
-        <div className="method-line"><span>01</span><div><b>Notice what happened</b><small>Capture the evidence that matters.</small></div><i>↗</i></div>
-        <div className="method-line"><span>02</span><div><b>Find your next move</b><small>Turn feedback into purposeful practice.</small></div><i>↗</i></div>
-        <div className="growth-stamp"><div className="stamp-ring"><span>YOUR<br />OWN<br />PACE</span></div><small>Progress is personal.<br />No public leaderboards.<br />You belong here.</small></div>
+      <div className="brand-copy">
+        <p className="eyebrow light">DEBATE · COACHING · EVIDENCE</p>
+        <h1>Make your next argument <em>stronger.</em></h1>
+        <p className="brand-subtitle">A calm workspace for practice, evidence and feedback - built for students, mentors and club organisers.</p>
+        <ul className="auth-highlights">
+          <li><span>01</span><div><b>Practice with purpose</b><small>Fresh motions, flowing and a live arena for every format.</small></div></li>
+          <li><span>02</span><div><b>See the reasoning</b><small>Evidence dossiers, clash graphs and argument maps.</small></div></li>
+          <li><span>03</span><div><b>Grow at your own pace</b><small>Private reflections. No public leaderboards.</small></div></li>
+        </ul>
+        <div className="growth-stamp"><div className="stamp-ring"><span>YOUR<br />OWN<br />PACE</span></div><small>Progress is personal.<br />You belong here.</small></div>
       </div>
       <div className="brand-bottom"><span>VERDICT SUPPORT</span><span>STUDENT DEVELOPMENT · MENTORING</span></div>
     </section>
-    <section className="auth-side"><div className="auth-topline"><span>STUDENTS · MENTORS · CLUB ORGANISERS</span><span className="secure-label"><i /> PRIVATE LEARNING SPACE</span><ThemePicker /></div><div className="auth-center">{children}</div><footer className="auth-footer">By continuing, you agree to use this space respectfully and keep personal student information private.</footer></section>
+    <section className="auth-side">
+      <div className="auth-topline"><span>STUDENTS · MENTORS · CLUB ORGANISERS</span><ThemePicker /></div>
+      <div className="auth-center">{children}</div>
+      <footer className="auth-footer">By continuing, you agree to use this space respectfully and keep personal student information private.</footer>
+    </section>
   </main>;
 }
 
@@ -800,12 +810,12 @@ function AuthPanel(props: AuthPanelProps) {
   const strength = passwordStrength(password);
   const savingPassword = screen === 'register' || screen === 'update-password';
   const loginTitles: Record<RoleMode, [string, string]> = {
-    student: ['Your next round starts here.', 'Open your practice, motion picks and personal coaching space. You belong here — take it at your own pace.'],
+    student: ['Your next round starts here.', 'Open your practice, motion picks and personal coaching space. You belong here - take it at your own pace.'],
     mentor: ['Your learners are ready.', 'Sign in to review assigned students and share useful next steps. Feedback that helps, not ranks.'],
     club_admin: ['Your club, moving forward.', 'Sign in to organise members, set criteria and support your coaches.'],
   };
   const titles: Record<Exclude<Screen, 'login'>, [string, string]> = {
-    register: ['Start with curiosity.', 'Create your student space and choose a first skill to explore. No pressure — just a place to grow.'],
+    register: ['Start with curiosity.', 'Create your student space and choose a first skill to explore. No pressure - just a place to grow.'],
     forgot: ['Reset your password', 'We’ll send a secure link if an account matches your email.'],
     'update-password': ['Choose a new password', 'Make it something only you know.'],
   };
@@ -814,24 +824,37 @@ function AuthPanel(props: AuthPanelProps) {
     : screen === 'register' && localMode && signupPath === 'join'
       ? ['Join your debate club.', 'Use the one-time code from your organiser. Your role is set by that invitation.']
       : titles[screen];
+  const primaryLabel = screen === 'login'
+    ? `Sign in as ${roleMode === 'club_admin' ? 'club organiser' : roleMode}`
+    : screen === 'register'
+      ? signupPath === 'club' ? 'Create club and organiser account' : signupPath === 'join' ? 'Join club and create account' : 'Create student account'
+      : screen === 'forgot' ? 'Send reset link' : 'Update password';
+
   return <div className="auth-card">
-    <div className="auth-card-brand"><span className="mini-glyph">V</span><span>verdict <small>SUPPORT</small></span><span className="secure-chip"><i /> LEARNING SPACE</span></div>
-    <p className="eyebrow purple">{screen === 'register' ? 'YOUR DEVELOPMENT STARTS HERE' : screen === 'forgot' || screen === 'update-password' ? 'ACCOUNT SUPPORT' : 'YOUR DEBATE DEVELOPMENT SPACE'}</p>
-    <h2>{title}</h2><p className="auth-description">{subtitle}</p>
-    {screen === 'login' && <div className="role-switch" role="tablist" aria-label="Choose sign-in type">
-      <button type="button" role="tab" aria-selected={roleMode === 'student'} className={roleMode === 'student' ? 'selected' : ''} onClick={() => { setRoleMode('student'); }}><span>Student</span><span>My learning space</span></button>
-      <button type="button" role="tab" aria-selected={roleMode === 'mentor'} className={roleMode === 'mentor' ? 'selected' : ''} onClick={() => { setRoleMode('mentor'); }}><span>Mentor</span><span>Assigned students</span></button>
-      <button type="button" role="tab" aria-selected={roleMode === 'club_admin'} className={roleMode === 'club_admin' ? 'selected' : ''} onClick={() => { setRoleMode('club_admin'); }}><span>Club organiser</span><span>Set criteria and support</span></button>
+    <header className="auth-card-head">
+      <div className="auth-card-brand"><span className="mini-glyph">V</span><span>verdict <small>SUPPORT</small></span></div>
+      <span className="secure-chip"><i /> PRIVATE SPACE</span>
+    </header>
+
+    {(screen === 'login' || screen === 'register') && <div className="auth-mode-tabs" role="tablist" aria-label="Sign in or create an account">
+      <button type="button" role="tab" aria-selected={screen === 'login'} className={screen === 'login' ? 'current' : ''} onClick={() => setScreen('login')}>Sign in</button>
+      <button type="button" role="tab" aria-selected={screen === 'register'} className={screen === 'register' ? 'current' : ''} onClick={() => setScreen('register')}>Create account</button>
     </div>}
-    {screen === 'login' && guestEnabled && <button className="preview-entry guest-entry" type="button" onClick={onGuest} disabled={busy}><span className="preview-entry-icon">◌</span><span><b>Continue as guest</b><small>No email needed · your progress stays on this device</small></span><span className="preview-entry-arrow">↗</span></button>}
+
+    <div className="auth-heading">
+      <p className="eyebrow purple">{screen === 'register' ? 'YOUR DEVELOPMENT STARTS HERE' : screen === 'forgot' || screen === 'update-password' ? 'ACCOUNT SUPPORT' : 'YOUR DEBATE DEVELOPMENT SPACE'}</p>
+      <h2>{title}</h2>
+      <p className="auth-description">{subtitle}</p>
+    </div>
+
+    {screen === 'login' && <div className="role-switch" role="tablist" aria-label="Choose sign-in type">
+      <button type="button" role="tab" aria-selected={roleMode === 'student'} className={roleMode === 'student' ? 'selected' : ''} onClick={() => setRoleMode('student')}><b>Student</b><small>My learning space</small></button>
+      <button type="button" role="tab" aria-selected={roleMode === 'mentor'} className={roleMode === 'mentor' ? 'selected' : ''} onClick={() => setRoleMode('mentor')}><b>Mentor</b><small>Assigned students</small></button>
+      <button type="button" role="tab" aria-selected={roleMode === 'club_admin'} className={roleMode === 'club_admin' ? 'selected' : ''} onClick={() => setRoleMode('club_admin')}><b>Club organiser</b><small>Criteria and support</small></button>
+    </div>}
+
     {message && <Notice message={message} />}
-    {screen === 'login' && previewEnabled && roleMode !== 'club_admin' && <button className="preview-entry" type="button" onClick={() => onPreview(roleMode)}><span className="preview-entry-icon">✦</span><span><b>Explore the {roleMode} workspace</b><small>Try a guided sample with no account needed</small></span><span className="preview-entry-arrow">↗</span></button>}
-    {screen === 'login' && previewEnabled && <p className="preview-privacy-note">Sample activity stays in this browser and can be reset at any time.</p>}
-    {(screen === 'login' || screen === 'register') && <><div className="oauth-divider"><span>CONTINUE WITH</span></div><div className="oauth-buttons">
-      <button type="button" className={`oauth-button ${oauthEnabled || firebaseEnabled ? '' : 'unconfigured'}`} disabled={busy || !(oauthEnabled || firebaseEnabled)} onClick={() => onOAuth('google')}><GoogleMark /><span><b>Google account</b><small>{firebaseEnabled ? 'via Firebase · Google' : 'Setup needed · Google'}</small></span><i>{oauthEnabled || firebaseEnabled ? '↗' : 'Setup'}</i></button>
-      <button type="button" className={`oauth-button ${oauthEnabled || firebaseEnabled ? '' : 'unconfigured'}`} disabled={busy || !(oauthEnabled || firebaseEnabled)} onClick={() => onOAuth('azure')}><MicrosoftMark /><span><b>Microsoft account</b><small>{firebaseEnabled ? 'via Firebase · Microsoft' : 'Setup needed · Microsoft'}</small></span><i>{oauthEnabled || firebaseEnabled ? '↗' : 'Setup'}</i></button>
-    </div>{firebaseEnabled && <p className="provider-note">Social sign-in runs through Firebase Auth and opens your workspace through Supabase — one account either way.</p>}{!oauthEnabled && !firebaseEnabled && <div className="provider-setup-card"><p className="provider-note"><b>Email &amp; password works right now — no setup needed.</b> Create an account below or sign in if you already have one.</p><p className="provider-note provider-setup-hint">Want Google/Microsoft sign-in? Add your Supabase URL, anon key, and Firebase web config to <code>.env</code> (see <code>.env.example</code> and <code>FIREBASE_SUPABASE_AUTH.md</code>), then restart the app.</p></div>}</>}
-    {(screen === 'login' || screen === 'register') && <div className="email-divider"><span>OR USE EMAIL</span></div>}
+
     <form className="auth-form" onSubmit={onSubmit}>
       {screen === 'register' && localMode && <>
         <div className="signup-paths" role="group" aria-label="Choose how to get started">
@@ -854,23 +877,43 @@ function AuthPanel(props: AuthPanelProps) {
       {savingPassword && <div className="password-strength" id="password-strength-hint" aria-live="polite">
         <div className={`strength-meter strength-${strength.score}`} aria-hidden="true"><i /><i /><i /><i /></div>
         <span className="strength-label">{password ? `${strength.label} password` : 'Choose a password you can remember but others cannot guess.'}</span>
-        <span className="strength-hints">{!strength.checks.longer && 'Longer is stronger (12+ characters). '}{(!strength.checks.mixedCase || !strength.checks.hasDigit) && 'Mix upper/lower case and a number or symbol. '}{!strength.checks.notCommon && strength.checks.longEnough ? 'Too common — vary it.' : ''}</span>
+        <span className="strength-hints">{!strength.checks.longer && 'Longer is stronger (12+ characters). '}{(!strength.checks.mixedCase || !strength.checks.hasDigit) && 'Mix upper/lower case and a number or symbol. '}{!strength.checks.notCommon && strength.checks.longEnough ? 'Too common - vary it.' : ''}</span>
       </div>}
       {savingPassword && <label className="field">Confirm {screen === 'update-password' ? 'new ' : ''}password<input type={showPassword ? 'text' : 'password'} autoComplete="new-password" value={confirmPassword} onChange={event => setConfirmPassword(event.target.value)} placeholder="Type it again to be sure" required minLength={8} /></label>}
       {screen === 'login' && showPasswordRecovery && <div className="auth-secondary-links">
         <button className="forgot-link" type="button" onClick={() => setScreen('forgot')}>Forgot password?</button>
         <button className="forgot-link" type="button" disabled={secondaryBusy} onClick={onSendSignInLink}>{secondaryBusy ? 'Sending…' : 'Email me a sign-in link instead'}</button>
       </div>}
+      <button className="button primary full" disabled={busy} type="submit">{busy ? <><span className="button-spinner" />Working…</> : primaryLabel}<span aria-hidden="true">↗</span></button>
       {(screen === 'login' || screen === 'register') && confirmationEmail && !localMode && <button className="resend-link" type="button" disabled={secondaryBusy} onClick={onResendConfirmation}>{secondaryBusy ? 'Resending…' : `Resend confirmation email to ${confirmationEmail}`}</button>}
-      <button className="button primary full" disabled={busy} type="submit">{busy ? <><span className="button-spinner" />Working…</> : screen === 'login' ? `Sign in as ${roleMode === 'club_admin' ? 'club organiser' : roleMode}` : screen === 'register' ? signupPath === 'club' ? 'Create club and organiser account' : signupPath === 'join' ? 'Join club and create account' : 'Create student account' : screen === 'forgot' ? 'Send reset link' : 'Update password'}<span aria-hidden="true">↗</span></button>
     </form>
-    {screen === 'login' && roleMode === 'mentor' && <p className="mentor-note">Mentor access is invitation-only. Contact your club organiser for an invitation code — or explore the mentor preview to see how feedback works.</p>}
+
+    {(screen === 'login' || screen === 'register') && <>
+      <div className="email-divider"><span>OR CONTINUE WITH</span></div>
+      <div className="oauth-buttons">
+        <button type="button" className={`oauth-button ${oauthEnabled || firebaseEnabled ? '' : 'unconfigured'}`} disabled={busy || !(oauthEnabled || firebaseEnabled)} onClick={() => onOAuth('google')}><GoogleMark /><span><b>Google</b><small>{firebaseEnabled ? 'via Firebase' : 'Setup needed'}</small></span><i>{oauthEnabled || firebaseEnabled ? '↗' : 'Setup'}</i></button>
+        <button type="button" className={`oauth-button ${oauthEnabled || firebaseEnabled ? '' : 'unconfigured'}`} disabled={busy || !(oauthEnabled || firebaseEnabled)} onClick={() => onOAuth('azure')}><MicrosoftMark /><span><b>Microsoft</b><small>{firebaseEnabled ? 'via Firebase' : 'Setup needed'}</small></span><i>{oauthEnabled || firebaseEnabled ? '↗' : 'Setup'}</i></button>
+      </div>
+      {firebaseEnabled && <p className="provider-note">Social sign-in runs through Firebase Auth and opens your workspace through Supabase - one account either way.</p>}
+      {!oauthEnabled && !firebaseEnabled && <p className="provider-note"><b>Email and password works right now.</b> Google or Microsoft sign-in needs Supabase and Firebase keys in <code>.env</code>.</p>}
+    </>}
+
+    {screen === 'login' && (guestEnabled || previewEnabled) && <div className="auth-quick-access">
+      <p className="eyebrow">EXPLORE WITHOUT AN ACCOUNT</p>
+      <div>
+        {guestEnabled && <button className="preview-entry guest-entry" type="button" onClick={onGuest} disabled={busy}><span className="preview-entry-icon">◌</span><span><b>Continue as guest</b><small>No email - progress stays on this device</small></span><span className="preview-entry-arrow">↗</span></button>}
+        {previewEnabled && roleMode !== 'club_admin' && <button className="preview-entry" type="button" onClick={() => onPreview(roleMode)}><span className="preview-entry-icon">✦</span><span><b>Explore the {roleMode} workspace</b><small>A guided sample, no account needed</small></span><span className="preview-entry-arrow">↗</span></button>}
+      </div>
+      {previewEnabled && <p className="preview-privacy-note">Sample activity stays in this browser and can be reset at any time.</p>}
+    </div>}
+
+    {screen === 'login' && roleMode === 'mentor' && <p className="mentor-note">Mentor access is invitation-only. Contact your club organiser for an invitation code - or explore the mentor preview to see how feedback works.</p>}
     {screen === 'login' && localMode && <p className="register-prompt">
       {roleMode === 'club_admin' ? <>Starting from scratch? <button type="button" onClick={() => { setSignupPath('club'); setClubName(''); setInviteCode(''); setScreen('register'); }}>Create your club</button></> : <>New here? <button type="button" onClick={() => { setSignupPath('student'); setScreen('register'); }}>Create a student account</button><span aria-hidden="true"> · </span><button type="button" onClick={() => { setSignupPath('join'); setScreen('register'); }}>Join with a code</button><span aria-hidden="true"> · </span><button type="button" onClick={() => { setSignupPath('club'); setClubName(''); setInviteCode(''); setRoleMode('club_admin'); setScreen('register'); }}>Start a club</button></>}
     </p>}
     {screen === 'login' && !localMode && <p className="register-prompt">New here? <button type="button" onClick={() => { setSignupPath('student'); setScreen('register'); }}>Create a student account</button></p>}
     {screen !== 'login' && <p className="register-prompt"><button type="button" onClick={() => setScreen('login')}>← Back to sign in</button></p>}
-    <div className="privacy-reassurance"><span className="lock-icon">⌑</span><p><b>Your space is yours.</b> Students see their own records. Mentors can access only students assigned to them. Your reflections are private to you — they’re not used as automatic assessment evidence.</p></div>
+    <div className="privacy-reassurance"><span className="lock-icon">⌑</span><p><b>Your space is yours.</b> Students see their own records. Mentors can access only students assigned to them. Your reflections are private to you - they’re not used as automatic assessment evidence.</p></div>
   </div>;
 }
 

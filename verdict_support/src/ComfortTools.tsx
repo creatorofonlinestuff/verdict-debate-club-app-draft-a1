@@ -35,6 +35,11 @@ export function ThemePicker() {
   const [generating, setGenerating] = useState(false);
   const [generatorNote, setGeneratorNote] = useState('');
   const allPalettes = [...paletteCatalog, ...customPalettes];
+  const activeTheme = baseThemes.find(item => item.id === theme) ?? baseThemes[3];
+  const activePalette = allPalettes.find(item => item.id === paletteId) ?? null;
+  const customIds = new Set(customPalettes.map(item => item.id));
+  const papertrailThemes = baseThemes.filter(item => ['parchment', 'velvet', 'linen', 'espresso'].includes(item.id));
+  const moreThemes = baseThemes.filter(item => !papertrailThemes.includes(item));
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -48,6 +53,13 @@ export function ThemePicker() {
     else localStorage.removeItem(PALETTE_STORAGE_KEY);
 
   }, [paletteId, customPalettes]);
+
+  function removeCustomPalette(id: string) {
+    const next = customPalettes.filter(item => item.id !== id);
+    setCustomPalettes(next);
+    localStorage.setItem(CUSTOM_PALETTES_STORAGE_KEY, JSON.stringify(next));
+    if (paletteId === id) setPaletteId(null);
+  }
 
   async function generatePaletteFromPrompt(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -71,27 +83,46 @@ export function ThemePicker() {
     setGenerating(false);
   }
 
+  const themeButton = (item: { id: ThemeName; label: string; colors: string[] }) => <button type="button" key={item.id} className={`theme-card ${!paletteId && theme === item.id ? 'selected' : ''}`} aria-pressed={!paletteId && theme === item.id} onClick={() => { setTheme(item.id); setPaletteId(null); }}>
+    <span className="theme-swatches" aria-hidden="true">{item.colors.map(color => <i key={color} style={{ background: color }} />)}</span>
+    <span>{item.label}</span>{!paletteId && theme === item.id && <b aria-hidden="true">✓</b>}
+  </button>;
+
   return <details className="theme-picker">
-    <summary aria-label="Choose a comfortable colour theme"><span aria-hidden="true">◐</span><b>Comfort colours</b></summary>
+    <summary aria-label={`Appearance: ${activePalette?.name ?? activeTheme.label}. Open to customise.`}>
+      <span className="theme-dot" aria-hidden="true" style={{ background: (activePalette ?? activeTheme).colors[1] }} />
+      <b>{activePalette?.name ?? activeTheme.label}</b>
+    </summary>
     <div className="theme-options" role="group" aria-label="Choose a colour theme">
-      <p>Base theme</p>
-      {baseThemes.map(item => <button type="button" key={item.id} aria-pressed={!paletteId && theme === item.id} onClick={() => { setTheme(item.id); setPaletteId(null); }}>
-        <span className="theme-swatches" aria-hidden="true">{item.colors.map(color => <i key={color} style={{ background: color }} />)}</span>
-        <span>{item.label}</span>{!paletteId && theme === item.id && <b aria-hidden="true">✓</b>}
-      </button>)}
-      <p>Palette library</p>
-      {allPalettes.map(item => <button type="button" key={item.id} aria-pressed={paletteId === item.id} onClick={() => setPaletteId(item.id)}>
-        <span className="theme-swatches" aria-hidden="true">{item.colors.map(color => <i key={color} style={{ background: color }} />)}</span>
-        <span>{item.name}</span>{paletteId === item.id && <b aria-hidden="true">✓</b>}
-      </button>)}
+      <div className="theme-panel-head"><p>Appearance</p><button type="button" className="quiet-link" onClick={() => { setTheme('parchment'); setPaletteId(null); }}>Reset to parchment</button></div>
+      <section className="theme-group">
+        <p>Papertrail themes</p>
+        <div className="theme-grid">{papertrailThemes.map(themeButton)}</div>
+      </section>
+      <section className="theme-group">
+        <p>More themes</p>
+        <div className="theme-grid">{moreThemes.map(themeButton)}</div>
+      </section>
+      <section className="theme-group">
+        <p>Palette library</p>
+        {allPalettes.length ? <div className="theme-grid">{allPalettes.map(item => <div className={`theme-card-wrap ${paletteId === item.id ? 'selected' : ''}`} key={item.id}>
+          <button type="button" className="theme-card" aria-pressed={paletteId === item.id} onClick={() => setPaletteId(item.id)}>
+            <span className="theme-swatches" aria-hidden="true">{item.colors.map(color => <i key={color} style={{ background: color }} />)}</span>
+            <span>{item.name}</span>{paletteId === item.id && <b aria-hidden="true">✓</b>}
+          </button>
+          {customIds.has(item.id) && <button type="button" className="theme-card-remove" aria-label={`Delete ${item.name}`} onClick={() => removeCustomPalette(item.id)}>×</button>}
+        </div>)}</div> : <p className="palette-note">No palettes yet - design one below.</p>}
+      </section>
       <form className="palette-generator" onSubmit={generatePaletteFromPrompt}>
         <label htmlFor="palette-prompt">Design a custom palette</label>
+        <div className="palette-suggestions">{['calm forest for a final', 'warm parchment study desk', 'midnight tournament hall'].map(idea => <button type="button" key={idea} onClick={() => setPrompt(idea)}>{idea}</button>)}</div>
         <div className="palette-generator-row">
           <input id="palette-prompt" value={prompt} onChange={event => setPrompt(event.target.value)} maxLength={120} placeholder="e.g. calm forest for a final" />
           <button type="submit" className="button secondary" disabled={generating}>{generating ? 'Designing…' : 'Generate'}</button>
         </div>
         {generatorNote && <p className="palette-note" role="status">{generatorNote}</p>}
       </form>
+      <p className="palette-note">Every theme keeps body text at WCAG AA contrast. Your choice is saved on this device.</p>
     </div>
   </details>;
 }

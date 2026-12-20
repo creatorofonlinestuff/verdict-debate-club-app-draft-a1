@@ -131,6 +131,8 @@ test('every --vs-* token used by the new layers is defined', () => {
     'styles/arena.css',
     'styles/dossier.css',
     'styles/rbac.css',
+    'styles/auth.css',
+    'styles/appearance.css',
   ];
   const css = layerFiles.map(read).join('\n');
   const defined = new Set(
