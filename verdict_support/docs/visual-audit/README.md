@@ -18,12 +18,17 @@ Themes checked on Home and Arena: `parchment`, `velvet`, `linen`, `espresso`.
 ## Latest capture (auto-extract, grading guide, crypto popovers)
 
 - `screens/arena-extract-desktop.png` - the Speech Editor after
-  "Auto-extract claims & warrants" (4 points in the matrix, 7 graph nodes).
+  "Auto-extract claims & warrants" (5 points in the matrix, synchronised
+  Prime Minister flow column and Dung graph).
 - `screens/arena-grading-mobile.png` - the Grading guide at 390x844; the
   speaker-role column keeps full names ("Prime Minister", "Leader of
   Opposition" for AP) and the table scrolls instead of truncating.
+- `screens/arena-graph-mobile.png` - the 13-node Dung graph at 390x844 with
+  wrapped labels and a portrait ellipse layout.
 - `screens/tournament-crypto-popover-desktop.png` - the Integrity tab with a
   "How ring signatures are calculated" popover open.
+- `screens/tournament-merkle-mobile.png` - the Merkle ledger at 390x844 after
+  the overflow fixes, with the tabulation-root popover open.
 
 ## Flaws found and fixed in this audit
 
@@ -39,8 +44,25 @@ Themes checked on Home and Arena: `parchment`, `velvet`, `linen`, `espresso`.
   viewport; long payloads now wrap inside their panel.
 - The Tournament Command Center source carried mojibake (`Â±`, `Î³`, `âˆ’`);
   the component was rewritten with correct UTF-8 and editorial components.
+- Several single-column grids defaulted to a max-content track, so the
+  argument-map forms, the tournament room and the command-center ballots
+  pushed the page 20-35px past the viewport at 390x844. Every affected grid now
+  declares `minmax(0, 1fr)` and the printable ballot table scrolls inside its
+  own wrapper (with `overflow: visible` kept for print).
+- Dung graph labels were cut to 18 characters on one line, and on a phone the
+  whole 560-wide SVG shrank the text to about 5px. Labels now wrap to three
+  lines inside the node, nodes are placed by arc length so they never collide
+  as the graph grows, and the narrow layout uses a taller portrait ellipse with
+  more vertical space per node. Status captions moved below the circle so they
+  cannot collide with a neighbouring node.
+- Browsers requested a missing `/favicon.ico` on every page; `index.html` now
+  declares an inline SVG brand icon.
 
 Notes: the Playwright MCP server was not available in this session, so the same
 matrix was captured with the Playwright CLI library; the shadcn MCP server was
 not available either, so the shadcn-style primitives were composed locally from
 Radix packages, `cmdk` and `lucide-react` (see `src/components/ui/`).
+
+The latest pass was driven live through the Playwright MCP browser against
+`localhost:3000` at 1440x900 and 390x844, with the shadcn MCP registry consulted
+for the Tabs and Badge primitives.

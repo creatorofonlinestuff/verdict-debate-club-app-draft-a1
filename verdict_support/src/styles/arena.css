@@ -348,18 +348,19 @@
 .arena-node text {
   fill: var(--ink);
   font-family: var(--vs-font-sans);
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 700;
   pointer-events: none;
 }
-.arena-node .arena-node-status { font-family: var(--vs-font-mono); font-size: 6.5px; letter-spacing: 0.8px; fill: var(--muted); }
+.arena-node .arena-node-status { font-family: var(--vs-font-mono); font-size: 6px; letter-spacing: 0.8px; fill: var(--muted); }
 .arena-node.in circle { fill: var(--brand); stroke: var(--brand-strong); }
-.arena-node.in text { fill: #fffdf9; }
-.arena-node.in .arena-node-status { fill: color-mix(in srgb, #fffdf9 75%, var(--accent)); }
+.arena-node.in .arena-node-label { fill: #fffdf9; }
+.arena-node.in .arena-node-status { fill: var(--brand-strong); }
 .arena-node.out circle { fill: var(--surface-soft); stroke: var(--muted); stroke-dasharray: 4 3; }
 .arena-node.undecided circle { fill: var(--accent-soft); stroke: var(--accent); }
 
-.arena-graph-forms { display: grid; gap: 6px; margin-top: 10px; }
+.arena-graph-forms { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-top: 10px; }
+.arena-graph-forms form { min-width: 0; }
 
 .arena-attack-list,
 .arena-result-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }

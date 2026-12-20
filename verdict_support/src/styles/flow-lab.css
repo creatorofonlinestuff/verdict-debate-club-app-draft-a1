@@ -512,8 +512,8 @@
 .clash-flag b { color: var(--vs-color-warning-text); }
 .clash-flag small { display: block; margin-top: 2px; font-style: italic; }
 
-.tournament-room { display: grid; gap: var(--vs-space-4); padding-top: var(--vs-space-6); }
-.tournament-grid { display: grid; gap: var(--vs-space-3); align-items: start; }
+.tournament-room { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--vs-space-4); padding-top: var(--vs-space-6); }
+.tournament-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--vs-space-3); align-items: start; }
 .standings-table { width: 100%; border-collapse: collapse; font-size: var(--vs-text-xs); }
 .standings-table th, .standings-table td { padding: var(--vs-space-2); border-top: 1px solid var(--line); text-align: left; }
 .standings-table thead th { border-top: 0; color: var(--muted); font-size: var(--vs-text-2xs); text-transform: uppercase; letter-spacing: 0.05em; }

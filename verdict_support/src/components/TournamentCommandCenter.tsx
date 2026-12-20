@@ -162,7 +162,7 @@ export function TournamentCommandCenter({ teams, standings, ballots }: {
               <CommandInput placeholder="Find a team to check in…" />
               <CommandList>
                 <CommandEmpty>No team matches that name.</CommandEmpty>
-                <CommandGroup heading={`${checkedIn.size} of ${boardTeams.length} checked in`}>
+                <CommandGroup heading={`${checkedIn.size}/${boardTeams.length} checked in`}>
                   {boardTeams.map(name => <CommandItem key={name} value={name} onSelect={() => toggleCheckIn(name)}>
                     {checkedIn.has(name) ? <CheckSquare size={14} /> : <Square size={14} />}
                     <span>{name}</span>
@@ -276,10 +276,12 @@ export function TournamentCommandCenter({ teams, standings, ballots }: {
           <header><b>Room {room}</b><span>Judge: {judge?.name ?? '____________'}</span><span>Round {round}</span></header>
           <p className="command-ballot-motion">Motion: ________________________________________________</p>
           <div className="command-ballot-teams"><div><b>{sides.proposition}</b><span>Proposition</span></div><div><b>{sides.opposition}</b><span>Opposition</span></div></div>
-          <table className="command-ballot-table">
-            <thead><tr><th>Speaker</th><th>Content / Matter</th><th>Style / Manner</th><th>Strategy / Method</th><th>Total {command.speakerScale === 'wsdc' ? '(60-80)' : '(50-100)'}</th></tr></thead>
-            <tbody>{[1, 2, 3].map(speaker => <tr key={speaker}><td>{speaker}. ________________</td><td /><td /><td /><td /></tr>)}</tbody>
-          </table>
+          <div className="command-ballot-table-wrap">
+            <table className="command-ballot-table">
+              <thead><tr><th>Speaker</th><th>Content / Matter</th><th>Style / Manner</th><th>Strategy / Method</th><th>Total {command.speakerScale === 'wsdc' ? '(60-80)' : '(50-100)'}</th></tr></thead>
+              <tbody>{[1, 2, 3].map(speaker => <tr key={speaker}><td>{speaker}. ________________</td><td /><td /><td /><td /></tr>)}</tbody>
+            </table>
+          </div>
           <p className="command-ballot-comments">Reason for decision (RFD):</p>
           <div className="command-ballot-lines"><span /><span /><span /></div>
           <p className="command-ballot-comments">Best speaker: ____________ · Team points: Prop ____ · Opp ____ · Signature: ____________</p>

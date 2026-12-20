@@ -1,11 +1,12 @@
 /* Tournament command center: check-ins, judges, rooms, calibration, ballots. */
 
-.tournament-command { display: grid; gap: var(--vs-space-4); margin-top: var(--vs-space-4); }
+.tournament-command { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--vs-space-4); margin-top: var(--vs-space-4); }
 
 .command-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--vs-space-4); }
 
 .command-block {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 9px;
   align-content: start;
   min-width: 0;
@@ -71,10 +72,10 @@
 .command-empty { margin: 0; color: var(--muted); font-size: var(--vs-text-xs); }
 .command-print-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 
-.command-ballots { display: grid; gap: 8px; }
+.command-ballots { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .command-ballots > h3 { margin: 0; font-family: var(--vs-font-display); font-size: var(--vs-text-md); }
 
-.command-ballot { display: grid; gap: 7px; padding: var(--vs-space-4); border: 1px solid var(--line); border-radius: 12px; background: var(--surface); page-break-inside: avoid; }
+.command-ballot { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; padding: var(--vs-space-4); border: 1px solid var(--line); border-radius: 12px; background: var(--surface); page-break-inside: avoid; }
 .command-ballot header { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; font-size: var(--vs-text-xs); color: var(--muted); }
 .command-ballot header b { color: var(--ink); }
 .command-ballot-motion { margin: 0; font-size: var(--vs-text-xs); color: var(--muted); }
@@ -82,6 +83,7 @@
 .command-ballot-teams > div { padding: 7px 9px; border: 1px dashed var(--line); border-radius: 10px; }
 .command-ballot-teams b { display: block; font-size: var(--vs-text-sm); }
 .command-ballot-teams span { font-size: 0.6rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.8px; }
+.command-ballot-table-wrap { min-width: 0; overflow-x: auto; }
 .command-ballot-table { width: 100%; border-collapse: collapse; font-size: var(--vs-text-xs); }
 .command-ballot-table th, .command-ballot-table td { border: 1px solid var(--line); padding: 6px 7px; text-align: left; }
 .command-ballot-table th { background: var(--surface-raised); font-size: 0.56rem; text-transform: uppercase; letter-spacing: 0.5px; color: var(--muted); }
@@ -95,6 +97,7 @@
   .printable, .printable * { visibility: visible; }
   .printable { position: absolute; left: 0; top: 0; width: 100%; }
   .command-print-actions { display: none; }
+  .command-ballot-table-wrap { overflow: visible; }
 }
 
 @media (max-width: 900px) { .command-grid { grid-template-columns: 1fr; } }

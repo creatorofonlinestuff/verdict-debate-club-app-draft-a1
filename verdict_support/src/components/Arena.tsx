@@ -63,6 +63,48 @@ const defaultGraph: GraphArgument[] = [
 const storage = new ResilientStorage({ namespace: 'verdict-arena', schemaVersion: 1 });
 const demoRoomFallback = 'DEMO-ROOM';
 
+function wrapNodeLabel(label: string, maxChars: number, maxLines: number): string[] {
+  const words = String(label ?? '').split(/\s+/).filter(Boolean);
+  const lines: string[] = [];
+  let index = 0;
+  while (index < words.length && lines.length < maxLines) {
+    let line = words[index];
+    index += 1;
+    while (index < words.length && `${line} ${words[index]}`.length <= maxChars) {
+      line = `${line} ${words[index]}`;
+      index += 1;
+    }
+    lines.push(line.length > maxChars ? `${line.slice(0, maxChars - 1)}…` : line);
+  }
+  if (index < words.length && lines.length) {
+    const last = lines[lines.length - 1].replace(/…$/, '');
+    lines[lines.length - 1] = `${last.slice(0, Math.max(1, maxChars - 1))}…`;
+  }
+  return lines.length ? lines : [''];
+}
+
+function ellipsePoints(count: number, cx: number, cy: number, rx: number, ry: number): { x: number; y: number }[] {
+  if (count <= 0) return [];
+  const samples = 720;
+  const lengths: number[] = [0];
+  let previous = { x: cx + rx, y: cy };
+  for (let step = 1; step <= samples; step += 1) {
+    const angle = (step / samples) * Math.PI * 2;
+    const point = { x: cx + Math.cos(angle) * rx, y: cy + Math.sin(angle) * ry };
+    lengths.push(lengths[step - 1] + Math.hypot(point.x - previous.x, point.y - previous.y));
+    previous = point;
+  }
+  const perimeter = lengths[samples];
+  return Array.from({ length: count }, (_, index) => {
+    const target = ((index / count) * perimeter + perimeter * 0.75) % perimeter;
+    let step = 1;
+    while (step < samples && lengths[step] < target) step += 1;
+    const ratio = (target - lengths[step - 1]) / Math.max(1e-6, lengths[step] - lengths[step - 1]);
+    const angle = (((step - 1) + ratio) / samples) * Math.PI * 2;
+    return { x: cx + Math.cos(angle) * rx, y: cy + Math.sin(angle) * ry };
+  });
+}
+
 function initialRoomCode(): string {
   return roomCodeFromPath(window.location.pathname) ?? demoRoomFallback;
 }
@@ -99,6 +141,7 @@ export function Arena() {
   const [results, setResults] = useState<ArenaResult[]>([]);
   const [copied, setCopied] = useState(false);
   const [loaded, setLoaded] = useState(false);
+  const [graphNarrow, setGraphNarrow] = useState(false);
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const audioRef = useRef<AudioContext | null>(null);
@@ -151,10 +194,27 @@ export function Arena() {
   const ratings = useMemo(() => updateArenaRatings({}, results), [results]);
   const standings = useMemo(() => arenaStandings(teams, results, ratings), [teams, results, ratings]);
 
-  const graphPositions = useMemo(() => graphArguments.map((argument, index) => {
-    const angle = (index / Math.max(1, graphArguments.length)) * Math.PI * 2 - Math.PI / 2;
-    return { ...argument, x: 280 + Math.cos(angle) * 180, y: 190 + Math.sin(angle) * 130 };
-  }), [graphArguments]);
+  const graphGeometry = useMemo(() => {
+    const count = graphArguments.length;
+    if (graphNarrow) {
+      const ry = Math.min(340, Math.max(200, count * 17));
+      return { cx: 180, cy: ry + 60, rx: 118, ry, width: 360, height: ry * 2 + 120 };
+    }
+    const ry = Math.min(300, Math.max(130, count * 11));
+    return { cx: 280, cy: ry + 60, rx: 180, ry, width: 560, height: ry * 2 + 120 };
+  }, [graphArguments.length, graphNarrow]);
+  const graphPositions = useMemo(() => {
+    const points = ellipsePoints(graphArguments.length, graphGeometry.cx, graphGeometry.cy, graphGeometry.rx, graphGeometry.ry);
+    return graphArguments.map((argument, index) => ({ ...argument, ...(points[index] ?? { x: graphGeometry.cx, y: graphGeometry.cy }) }));
+  }, [graphArguments, graphGeometry]);
+
+  useEffect(() => {
+    const query = window.matchMedia('(max-width: 640px)');
+    const sync = () => setGraphNarrow(query.matches);
+    sync();
+    query.addEventListener('change', sync);
+    return () => query.removeEventListener('change', sync);
+  }, []);
 
   useEffect(() => { remainingRef.current = remaining; }, [remaining]);
   useEffect(() => { segmentIndexRef.current = segmentIndex; }, [segmentIndex]);
@@ -442,7 +502,7 @@ export function Arena() {
           </div>
           {lensAnalysis && <p className="arena-lens-note">{lensAnalysis.audience.values.join(' › ')} - {lensAnalysis.surviving.length} survive, {lensAnalysis.defeated.length} defeated under this lens.</p>}
           <div className="arena-graph-canvas">
-            <svg viewBox="0 0 560 380" role="img" aria-label="Argumentation graph">
+            <svg viewBox={`0 0 ${graphGeometry.width} ${graphGeometry.height}`} role="img" aria-label="Argumentation graph">
               <defs><marker id="arena-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" /></marker></defs>
               {attacks.map(([from, to]) => {
                 const source = graphPositions.find(item => item.id === from);
@@ -451,12 +511,17 @@ export function Arena() {
                 const line = edge(source, target);
                 return <line key={`${from}->${to}`} x1={line.x1} y1={line.y1} x2={line.x2} y2={line.y2} markerEnd="url(#arena-arrow)" className={`arena-attack-line ${selectedArgument && highlighted.has(from) && highlighted.has(to) ? 'chain' : ''}`} />;
               })}
-              {graphPositions.map(node => <g key={node.id} role="button" tabIndex={0} aria-label={`${node.id}, ${statuses[node.id] ?? 'undecided'}`} className={`arena-node ${statuses[node.id] ?? 'undecided'} ${node.side} ${selectedArgument === node.id ? 'selected' : ''} ${selectedArgument && highlighted.has(node.id) ? 'chain' : ''}`} transform={`translate(${node.x} ${node.y})`} onClick={() => setSelectedArgument(current => current === node.id ? null : node.id)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setSelectedArgument(current => current === node.id ? null : node.id); } }}>
-                <title>{node.id} - {statuses[node.id] ?? 'undecided'}</title>
-                <circle r={nodeRadius} />
-                <text textAnchor="middle" dy="-2">{node.id.length > 18 ? `${node.id.slice(0, 17)}…` : node.id}</text>
-                <text textAnchor="middle" dy="10" className="arena-node-status">{(statuses[node.id] ?? 'undecided').toUpperCase()}</text>
-              </g>)}
+              {graphPositions.map(node => {
+                const labelLines = wrapNodeLabel(node.id, 12, 3);
+                const lineHeight = 9.5;
+                const labelTop = -((labelLines.length - 1) * lineHeight) / 2 - 2;
+                return <g key={node.id} role="button" tabIndex={0} aria-label={`${node.id}, ${statuses[node.id] ?? 'undecided'}`} className={`arena-node ${statuses[node.id] ?? 'undecided'} ${node.side} ${selectedArgument === node.id ? 'selected' : ''} ${selectedArgument && highlighted.has(node.id) ? 'chain' : ''}`} transform={`translate(${node.x} ${node.y})`} onClick={() => setSelectedArgument(current => current === node.id ? null : node.id)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setSelectedArgument(current => current === node.id ? null : node.id); } }}>
+                  <title>{node.id} - {statuses[node.id] ?? 'undecided'}</title>
+                  <circle r={nodeRadius} />
+                  <text textAnchor="middle" className="arena-node-label">{labelLines.map((line, lineIndex) => <tspan key={lineIndex} x="0" y={labelTop + lineIndex * lineHeight}>{line}</tspan>)}</text>
+                  <text textAnchor="middle" y={nodeRadius + 8} className="arena-node-status">{(statuses[node.id] ?? 'undecided').toUpperCase()}</text>
+                </g>;
+              })}
             </svg>
           </div>
           <div className="arena-graph-legend">
