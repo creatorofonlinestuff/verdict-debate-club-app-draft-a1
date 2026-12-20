@@ -134,3 +134,11 @@ test('speech extraction is bounded and ignores fragments', () => {
   assert.deepEqual(extractClaimsFromSpeech('Too short. Yes. No.', { side: 'proposition' }), []);
   assert.deepEqual(extractClaimsFromSpeech('', {}), []);
 });
+
+test('the fallacy radar spots motte-and-bailey and equivocation', () => {
+  const motte = detectFallacies('All I am saying is that we should protect children.');
+  assert.ok(motte.some(flag => flag.id === 'motte-and-bailey'));
+  const equivocation = detectFallacies('In one sense freedom means no rules at all.');
+  assert.ok(equivocation.some(flag => flag.id === 'equivocation'));
+  assert.deepEqual(detectFallacies('The motion asks whether subsidies improve access.'), []);
+});

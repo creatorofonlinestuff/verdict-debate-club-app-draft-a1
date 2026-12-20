@@ -15,20 +15,17 @@ Screenshots from the Playwright run are stored in `screens/` (desktop
 
 Themes checked on Home and Arena: `parchment`, `velvet`, `linen`, `espresso`.
 
-## Latest capture (auto-extract, grading guide, crypto popovers)
+## Latest capture (live voice-to-flow, prep room, tournament analytics)
 
-- `screens/arena-extract-desktop.png` - the Speech Editor after
-  "Auto-extract claims & warrants" (5 points in the matrix, synchronised
-  Prime Minister flow column and Dung graph).
-- `screens/arena-grading-mobile.png` - the Grading guide at 390x844; the
-  speaker-role column keeps full names ("Prime Minister", "Leader of
-  Opposition" for AP) and the table scrolls instead of truncating.
-- `screens/arena-graph-mobile.png` - the 13-node Dung graph at 390x844 with
-  wrapped labels and a portrait ellipse layout.
-- `screens/tournament-crypto-popover-desktop.png` - the Integrity tab with a
-  "How ring signatures are calculated" popover open.
-- `screens/tournament-merkle-mobile.png` - the Merkle ledger at 390x844 after
-  the overflow fixes, with the tabulation-root popover open.
+- `screens/live-voice-flow-desktop.png` - the Live voice-to-flow strip at
+  1440x900 after dictating a speech into the Live transcript: 6 points in the
+  clash matrix and the fallacy radar flagging False dilemma, Motte-and-bailey
+  and Equivocation with timestamps.
+- `screens/prep-room-desktop.png` - the Prep room studio at 1440x900 with the
+  case tree for a motion, side/format switches and the contention blocks.
+- `screens/tournament-analytics-mobile.png` - the speaker-point distribution,
+  next Swiss round and packet downloads at 390x844 after tabulating ballots
+  with speaker points.
 
 ## Flaws found and fixed in this audit
 
@@ -57,6 +54,12 @@ Themes checked on Home and Arena: `parchment`, `velvet`, `linen`, `espresso`.
   cannot collide with a neighbouring node.
 - Browsers requested a missing `/favicon.ico` on every page; `index.html` now
   declares an inline SVG brand icon.
+- The tournament room seeded teams under `team-1` ids while pasted ballots
+  reference display names, so tabulating listed every team twice and React
+  warned about duplicate keys. Team ids now equal the display names.
+- Speaker points could never reach the analytics: the ballot parser only read
+  rank order. `Name:75` and `Name (75)` are now parsed into speakerPoints (ranks
+  unchanged), which feeds the standings tie-break and the distribution chart.
 
 Notes: the Playwright MCP server was not available in this session, so the same
 matrix was captured with the Playwright CLI library; the shadcn MCP server was

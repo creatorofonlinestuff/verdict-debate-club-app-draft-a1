@@ -6,14 +6,14 @@ import { TournamentCommandCenter } from './TournamentCommandCenter';
 // the TypeScript mirror computes the same standings locally otherwise.
 export function TournamentRoom() {
   const [teamText, setTeamText] = useState('Alpha\nBeta\nGamma\nDelta');
-  const [ballotText, setBallotText] = useState('Alpha, Gamma\nBeta, Delta\nGamma, Beta');
+  const [ballotText, setBallotText] = useState('Alpha:76, Gamma:73\nBeta:75, Delta:71\nGamma:74, Beta:72');
   const [standings, setStandings] = useState<TeamStanding[] | null>(null);
   const [engine, setEngine] = useState<'' | 'go' | 'ts'>('');
   const [pairings, setPairings] = useState<PairingResult | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
-  const teams = useMemo(() => teamText.split('\n').map(line => line.trim()).filter(Boolean).slice(0, 32).map((name, index) => ({ id: `team-${index + 1}`, name })), [teamText]);
+  const teams = useMemo(() => teamText.split('\n').map(line => line.trim()).filter(Boolean).slice(0, 32).map(name => ({ id: name, name })), [teamText]);
   const bracket = useMemo(() => seedBracket(teams.map(team => team.name)), [teams]);
 
   async function tabulate() {
@@ -58,8 +58,8 @@ export function TournamentRoom() {
         <label className="field">Teams <span className="muted-inline">one per line</span>
           <textarea rows={5} value={teamText} onChange={event => { setTeamText(event.target.value); setStandings(null); }} maxLength={2000} />
         </label>
-        <label className="field">Ballots <span className="muted-inline">one line per judge, teams in rank order</span>
-          <textarea rows={5} value={ballotText} onChange={event => { setBallotText(event.target.value); setStandings(null); }} maxLength={6000} placeholder="Alpha, Gamma&#10;Beta, Delta" />
+        <label className="field">Ballots <span className="muted-inline">one line per judge, teams in rank order · optional :points</span>
+          <textarea rows={5} value={ballotText} onChange={event => { setBallotText(event.target.value); setStandings(null); }} maxLength={6000} placeholder="Alpha:76, Gamma:73&#10;Beta:75, Delta:71" />
         </label>
         <button type="button" className="button primary full" onClick={() => void tabulate()} disabled={busy}>{busy ? 'Tabulating…' : 'Tabulate standings'}<span aria-hidden="true">↗</span></button>
       </section>

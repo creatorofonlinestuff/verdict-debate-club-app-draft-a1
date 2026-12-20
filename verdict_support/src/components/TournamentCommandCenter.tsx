@@ -5,7 +5,7 @@ import { fitBtlSideBias } from '../lib/models/btl';
 import { estimateFacets } from '../lib/models/mfrm';
 import { optimalPairings, assignSides } from '../lib/models/pairing';
 import { conservativeRating, newSkillRating, updateMultiTeamRatings, type SkillRating } from '../lib/models/ratings';
-import { newGlickoRating, glickoUpdate, type GlickoRating, type TeamStanding, type TournamentBallot } from '../lib/tournament';
+import { newGlickoRating, glickoUpdate, powerPair, speakerPointDistribution, type GlickoRating, type TeamStanding, type TournamentBallot } from '../lib/tournament';
 import { CalcPopover } from './CalcPopover';
 import { CryptoIntegrityPanel } from './CryptoIntegrityPanel';
 import {
@@ -14,8 +14,8 @@ import {
   Tabs, TabsContent, TabsList, TabsTrigger,
 } from './ui';
 import {
-  ballotsToHtml, ballotsToJson, ballotsToMarkdown, calibrationToMarkdown, copyToClipboard, downloadTextFile,
-  leaderboardToCsv, leaderboardToMarkdown, type ExportableBallot, type LeaderboardRow,
+  ballotsToHtml, ballotsToJson, ballotsToMarkdown, breakPacketToMarkdown, calibrationToMarkdown, copyToClipboard, downloadTextFile,
+  feedbackPacketToMarkdown, leaderboardToCsv, leaderboardToMarkdown, type ExportableBallot, type LeaderboardRow,
 } from '../lib/exports';
 
 type Judge = { id: string; name: string; lockedTeams: string[] };
@@ -89,6 +89,8 @@ export function TournamentCommandCenter({ teams, standings, ballots }: {
   })), [ballots]);
 
   const mfrm = useMemo(() => estimateFacets(ballots.flatMap((ballot, index) => Object.entries(ballot.speakerPoints ?? {}).map(([speaker, score]) => ({ judge: ballot.judge ?? `Judge ${index + 1}`, speaker, score }))), { iterations: 80 }), [ballots]);
+  const distribution = useMemo(() => speakerPointDistribution(ballots), [ballots]);
+  const nextSwiss = useMemo(() => powerPair(standings ?? [], { round: round + 1 }), [standings, round]);
 
   function toggleCheckIn(name: string) {
     commit({ ...command, checkedIn: checkedIn.has(name) ? command.checkedIn.filter(item => item !== name) : [...command.checkedIn, name] });
@@ -246,6 +248,35 @@ export function TournamentCommandCenter({ teams, standings, ballots }: {
             </TableRow>)}</TableBody>
           </Table>
           <CalcPopover formula="display = μ − 3σ · update = gradient of the Plackett-Luce likelihood" title="How TrueSkill-style ratings work">Each room treats the rank order as a Plackett-Luce outcome; the winner's probability mass is subtracted from the field, scaled by each team's uncertainty, and σ shrinks as evidence accumulates. The conservative display rating keeps a lucky round from inflating a rank.</CalcPopover>
+
+          <div className="command-analytics">
+            <h4>Speaker-point distribution</h4>
+            {distribution.length ? <div className="command-histogram" role="img" aria-label="Speaker-point distribution">
+              {distribution.map(band => <div key={band.label} className="command-histogram-bar">
+                <span className="command-histogram-count">{band.count}</span>
+                <i style={{ height: `${Math.max(4, Math.round((band.count / Math.max(1, ...distribution.map(item => item.count))) * 100))}%` }} />
+                <small>{band.label}</small>
+              </div>)}
+            </div> : <p className="command-empty">No speaker points recorded yet - paste ballots with speaker points to see the curve.</p>}
+            <CalcPopover formula="band = ⌊points ÷ w⌋ · w · height = count ÷ max(count)" title="How the distribution is drawn">Every speaker point on every ballot is counted into fixed-width bands; the bar height is that band's count relative to the tallest band, so the shape of the curve stays readable at any field size.</CalcPopover>
+
+            <h4>Next Swiss round <Badge tone="muted">round {nextSwiss.round}</Badge></h4>
+            {nextSwiss.pairings.length ? <Table aria-label="Next Swiss pairings">
+              <TableHeader><TableRow><TableHead>Room</TableHead><TableHead>Government</TableHead><TableHead>Opposition</TableHead></TableRow></TableHeader>
+              <TableBody>{nextSwiss.pairings.map(pair => <TableRow key={pair.room}>
+                <TableCell className="numeric">{pair.room}</TableCell>
+                <TableCell>{pair.government}</TableCell>
+                <TableCell>{pair.opposition}</TableCell>
+              </TableRow>)}</TableBody>
+            </Table> : <p className="command-empty">Tabulate standings to project the next round.</p>}
+            {nextSwiss.bye && <p className="command-empty">Bye: {nextSwiss.bye}</p>}
+
+            <div className="command-print-actions">
+              <button type="button" className="button secondary" onClick={() => downloadTextFile('break-packet.md', breakPacketToMarkdown(standings ?? [], { tournament: 'Verdict Debate Club', round, breakSize: 8 }), 'text/markdown')}>Break packet · Markdown</button>
+              <button type="button" className="button secondary" onClick={() => downloadTextFile('adjudicator-feedback.md', feedbackPacketToMarkdown(mfrm, { tournament: 'Verdict Debate Club' }), 'text/markdown')}>Feedback packet · Markdown</button>
+            </div>
+            <CalcPopover formula="break = rank by wins → points → rankSum → name · feedback = MFRM severity + infit/outfit" title="How the packets are built">The break packet ranks every team with the same tie-breaks as the tab and marks the break line and bubble team. The feedback packet reads the MFRM fit: severity shows leniency, infit/outfit above 1.5 flags an inconsistent judge, and each row carries a one-line coaching note.</CalcPopover>
+          </div>
         </section>
       </TabsContent>
 

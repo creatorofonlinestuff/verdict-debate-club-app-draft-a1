@@ -3,6 +3,7 @@
 // guarded browser download and clipboard helper.
 
 import type { FacetResult } from './models/mfrm';
+import type { TeamStanding } from './tournament';
 
 export type ExportableBallot = {
   room: number;
@@ -68,6 +69,52 @@ export function leaderboardToCsv(rows: LeaderboardRow[]): string {
 
 export function toJson(value: unknown): string {
   try { return JSON.stringify(value, null, 2); } catch { return 'null'; }
+}
+
+export type BreakPacketOptions = { tournament?: string; round?: number; breakSize?: number; generatedAt?: string };
+
+/** Tournament break packet: standings, the projected break line and the tie-break order. */
+export function breakPacketToMarkdown(standings: TeamStanding[], options: BreakPacketOptions = {}): string {
+  const breakSize = Math.max(1, Math.min(64, Math.round(options.breakSize ?? 8)));
+  const rows = Array.isArray(standings) ? standings : [];
+  const lines = [
+    `# Break packet${options.tournament ? ` - ${options.tournament}` : ''}`,
+    '',
+    `Generated ${options.generatedAt ?? new Date().toISOString()} · round ${options.round ?? 1} · break to ${breakSize}`,
+    '',
+    '| # | Team | Wins | Speaker pts | Rank sum | Ballots | Break |',
+    '| --- | --- | --- | --- | --- | --- | --- |',
+  ];
+  rows.slice(0, Math.max(breakSize * 2, 8)).forEach((row, index) => {
+    lines.push(`| ${index + 1} | ${cell(row.name)} | ${row.wins} | ${row.points} | ${row.rankSum} | ${row.ballots} | ${index < breakSize ? 'IN' : index === breakSize ? 'Bubble' : '-'} |`);
+  });
+  const bubble = rows[breakSize];
+  lines.push('', bubble ? `**Bubble team:** ${cell(bubble.name)} - ${bubble.wins} win(s), ${bubble.points} speaker point(s), rank sum ${bubble.rankSum}.` : '**Bubble team:** the field is smaller than the break.', '', 'Tie-breaks in order: wins, speaker points, rank sum, then name.');
+  return lines.join('\n');
+}
+
+/** Adjudicator feedback packet: severity, fit and a coaching note for every judge. */
+export function feedbackPacketToMarkdown(result: FacetResult, options: { tournament?: string; generatedAt?: string } = {}): string {
+  const lines = [
+    `# Adjudicator feedback packet${options.tournament ? ` - ${options.tournament}` : ''}`,
+    '',
+    `Generated ${options.generatedAt ?? new Date().toISOString()} · person separation ${result.personSeparation} · iterations ${result.iterations}`,
+    '',
+    '| Judge | Severity | Infit | Outfit | Obs. | Reading | Coaching note |',
+    '| --- | --- | --- | --- | --- | --- | --- |',
+  ];
+  for (const [judge, fit] of Object.entries(result.fit)) {
+    const note = fit.infit > 1.5
+      ? 'Inconsistent scoring - re-read the rubric anchors and compare with the panel.'
+      : fit.severity > 0.5
+        ? 'Lenient relative to the panel - hold the middle of the scale to its definition.'
+        : fit.severity < -0.5
+          ? 'Strict relative to the panel - check whether the bottom band is being used for average speeches.'
+          : 'Consistent with the panel - keep the current calibration.';
+    lines.push(`| ${cell(judge)} | ${fit.severity > 0 ? '+' : ''}${fit.severity} | ${fit.infit} | ${fit.outfit} | ${fit.observations} | ${fit.interpretation} | ${note} |`);
+  }
+  lines.push('', 'Severity > 0 is lenient, < 0 is strict. Infit/outfit above 1.5 suggests an inconsistent panel.');
+  return lines.join('\n');
 }
 
 /** Guarded download: returns false outside a browser (tests, SSR). */

@@ -73,12 +73,24 @@ export function powerPair(standings: TeamStanding[], options: { round?: number; 
   };
 }
 
-/** Parse pasted ballots: one line per judge, teams in rank order (comma, semicolon or > separated). */export function parseBallotLines(text: string): TournamentBallot[] {
+/** Parse pasted ballots: one line per judge, teams in rank order (comma, semicolon or > separated).
+ * A team may carry speaker points as `Name:75` or `Name (75)`; ranks stay the same either way. */
+export function parseBallotLines(text: string): TournamentBallot[] {
   return String(text ?? '').split('\n')
     .map(line => line.split(/[,;|>]/).map(part => part.trim()).filter(Boolean))
     .filter(parts => parts.length >= 2)
     .slice(0, 100)
-    .map(parts => ({ ranks: parts }));
+    .map(parts => {
+      const speakerPoints: Record<string, number> = {};
+      const ranks = parts.map(part => {
+        const match = part.match(/^(.*?)(?:\s*[:(]\s*(\d{1,3}(?:\.\d)?)\s*\)?)$/);
+        const name = (match?.[1] ?? part).trim();
+        const score = Number(match?.[2]);
+        if (name && Number.isFinite(score) && score > 0) speakerPoints[name] = score;
+        return name;
+      }).filter(Boolean);
+      return Object.keys(speakerPoints).length ? { ranks, speakerPoints } : { ranks };
+    });
 }
 
 /** Seeded single-elimination bracket (1v n, 2v n-1, ...) with placeholder winners. */
@@ -155,6 +167,29 @@ export function glickoUpdate(player: GlickoRating, results: { opponent: GlickoRa
 
 /** Default Glicko rating for a new team (1500 ± 350, moderate volatility). */
 export const newGlickoRating = (): GlickoRating => ({ rating: 1500, deviation: 350, volatility: 0.06 });
+
+// ---- Speaker-scale analytics ------------------------------------------------
+export type SpeakerPointBand = { label: string; lower: number; upper: number; count: number };
+
+/**
+ * Histogram of every recorded speaker point, bucketed into fixed-width bands.
+ * Empty ballots return no bands so the UI can show an honest empty state.
+ */
+export function speakerPointDistribution(ballots: TournamentBallot[], bandWidth = 2): SpeakerPointBand[] {
+  const values = (Array.isArray(ballots) ? ballots : [])
+    .flatMap(ballot => Object.values(ballot?.speakerPoints ?? {}))
+    .map(Number)
+    .filter(value => Number.isFinite(value) && value > 0);
+  if (!values.length) return [];
+  const width = Math.max(1, Math.min(10, Math.round(bandWidth)));
+  const minimum = Math.floor(Math.min(...values) / width) * width;
+  const maximum = Math.floor(Math.max(...values) / width) * width + width;
+  const bands: SpeakerPointBand[] = [];
+  for (let lower = minimum; lower < maximum; lower += width) {
+    bands.push({ label: `${lower}-${lower + width}`, lower, upper: lower + width, count: values.filter(value => value >= lower && value < lower + width).length });
+  }
+  return bands;
+}
 
 // ---- Repeat-free perfect matching -------------------------------------------
 /**

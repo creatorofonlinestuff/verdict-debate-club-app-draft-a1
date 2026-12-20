@@ -155,3 +155,12 @@
 .crypto-ledger-head code, .crypto-facts b { max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
 .crypto-output, .crypto-signature pre { white-space: pre-wrap; }
 .command-crypto .ui-tabs-content { min-width: 0; }
+
+/* ---- Multi-round analytics and packets ---- */
+.command-analytics { display: grid; gap: 8px; margin-top: var(--vs-space-4); padding-top: var(--vs-space-4); border-top: 1px dashed var(--line); }
+.command-analytics h4 { display: flex; align-items: center; gap: 6px; margin: 0; font-family: var(--vs-font-display); font-size: var(--vs-text-sm); }
+.command-histogram { display: flex; align-items: flex-end; gap: 4px; min-height: 128px; padding: 8px 6px 0; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); overflow-x: auto; }
+.command-histogram-bar { display: grid; grid-template-rows: auto 84px auto; justify-items: center; align-content: end; gap: 3px; flex: 1 0 34px; min-width: 34px; }
+.command-histogram-bar i { width: 100%; max-width: 26px; align-self: end; border-radius: 4px 4px 0 0; background: linear-gradient(180deg, var(--brand), color-mix(in srgb, var(--brand) 55%, var(--accent))); }
+.command-histogram-count { font-family: var(--vs-font-mono); font-size: 0.54rem; color: var(--brand-strong); }
+.command-histogram-bar small { font-family: var(--vs-font-mono); font-size: 0.48rem; color: var(--muted); white-space: nowrap; }

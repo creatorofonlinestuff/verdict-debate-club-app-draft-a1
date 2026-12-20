@@ -139,6 +139,8 @@ const FALLACY_RULES: { id: string; label: string; pattern: RegExp; hint: string 
   { id: 'whataboutism', label: 'Whataboutism', pattern: /\bwhat about\b|\bbut (?:you|they) also\b/i, hint: 'A different wrong does not answer the point.' },
   { id: 'circular', label: 'Circular reasoning', pattern: /\b(?:because it is (?:true|right|good)|it(?:'s| is) (?:true|right) because)\b/i, hint: 'The premise should not assume the conclusion.' },
   { id: 'appeal-to-emotion', label: 'Appeal to emotion', pattern: /\b(?:think of the children|how would you feel|any decent person)\b/i, hint: 'Name the emotion, then ask which impact it actually proves.' },
+  { id: 'motte-and-bailey', label: 'Motte-and-bailey', pattern: /\b(?:all (?:i|we)(?:'m| am| are) saying is|nobody (?:is|was) saying|the (?:real|actual) point is|at (?:its|the) core,? (?:i|we) (?:just|only))\b/i, hint: 'A modest claim is being defended after a stronger one was attacked - ask which claim carries the impact.' },
+  { id: 'equivocation', label: 'Equivocation', pattern: /\b(?:in one sense|in a sense|what (?:they|you) really mean by|when (?:i|we) say .{2,30} (?:i|we) mean)\b/i, hint: 'The key word may shift meaning between premise and conclusion - pin one definition.' },
 ];
 
 /**

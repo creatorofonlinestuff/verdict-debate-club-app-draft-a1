@@ -565,7 +565,7 @@ export function Arena() {
           {attacks.length > 0 && <div className="arena-attack-list">{attacks.map(([from, to]) => <span key={`${from}->${to}`}>{from} → {to}<button type="button" onClick={() => setAttacks(current => current.filter(pair => !(pair[0] === from && pair[1] === to)))} aria-label={`Remove attack ${from} to ${to}`}><Trash2 size={11} /></button></span>)}</div>}
         </section>
 
-        <RoundIntelligence motion={motion} side="proposition" transcript={transcript} elapsedSeconds={Math.max(0, (segment?.durationSeconds ?? 0) - remaining)} framework={framework} speechNames={segments.map(item => item.name)} onExtractArguments={absorbExtracted} />
+        <RoundIntelligence motion={motion} side="proposition" transcript={transcript} elapsedSeconds={Math.max(0, (segment?.durationSeconds ?? 0) - remaining)} framework={framework} speechNames={segments.map(item => item.name)} onExtractArguments={absorbExtracted} poiOpen={poiOpen} />
 
         <SparringRoom motion={motion} side="proposition" />
 

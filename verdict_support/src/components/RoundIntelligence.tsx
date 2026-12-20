@@ -1,5 +1,5 @@
-import { useMemo, useRef, useState, type ReactNode } from 'react';
-import { Activity, AudioLines, Bell, CircleAlert, Crosshair, Gauge, GitBranch, MessageSquare, Network, Scale, Sparkles, Target, Timer, Waves, Wand2 } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Activity, AudioLines, Bell, CircleAlert, Crosshair, Gauge, GitBranch, MessageSquare, Mic, Network, Radar, Scale, Sparkles, Square, Target, Timer, Waves, Wand2 } from 'lucide-react';
 import { localApi } from '../lib/local-api';
 import type { ArgumentationFramework } from '../lib/dung';
 import { semiStableExtension, stableExtensions } from '../lib/dung';
@@ -12,7 +12,7 @@ import { fillerDensity, prosodySummary, speakingRate } from '../lib/models/proso
 import { cadenceReport } from '../lib/models/readability';
 import { scoreRubric, toSpeakerPoints } from '../lib/models/rubric';
 import { buildSparringPrompt, offlineCounterCases, parseSparringReply, poiWindowAdvice } from '../lib/models/sparring';
-import { extractClaimsFromSpeech } from '../lib/flow';
+import { detectFallacies, extractClaimsFromSpeech } from '../lib/flow';
 import { CalcPopover } from './CalcPopover';
 
 type FlowTag = 'Claim' | 'Warrant' | 'Impact' | 'Rebuttal' | 'POI' | 'Dropped';
@@ -21,6 +21,11 @@ type FlowEntry = { id: string; speech: number; side: 'proposition' | 'opposition
 const FLOW_TAGS: FlowTag[] = ['Claim', 'Warrant', 'Impact', 'Rebuttal', 'POI'];
 
 const shortId = () => `-${Math.random().toString(36).slice(2, 6)}`;
+
+const stamp = (seconds: number) => {
+  const total = Math.max(0, Math.round(seconds));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+};
 
 function Metric({ icon, label, value, hint, formula, title, children }: {
   icon: ReactNode;
@@ -39,7 +44,7 @@ function Metric({ icon, label, value, hint, formula, title, children }: {
   </div>;
 }
 
-export function RoundIntelligence({ motion, side, transcript, elapsedSeconds, framework, speechNames, onExtractArguments }: {
+export function RoundIntelligence({ motion, side, transcript, elapsedSeconds, framework, speechNames, onExtractArguments, poiOpen = false }: {
   motion: string;
   side: 'proposition' | 'opposition';
   transcript: string;
@@ -47,6 +52,7 @@ export function RoundIntelligence({ motion, side, transcript, elapsedSeconds, fr
   framework: ArgumentationFramework;
   speechNames: string[];
   onExtractArguments?: (points: { id: string; side: 'proposition' | 'opposition' | 'neutral'; speech: number }[]) => void;
+  poiOpen?: boolean;
 }) {
   const [entries, setEntries] = useState<FlowEntry[]>([]);
   const [matrixFilter, setMatrixFilter] = useState<{ tag: FlowTag | ''; speech: number }>({ tag: '', speech: -1 });
@@ -62,6 +68,13 @@ export function RoundIntelligence({ motion, side, transcript, elapsedSeconds, fr
   const [acoustic, setAcoustic] = useState<ReturnType<typeof prosodySummary> | null>(null);
   const [capturing, setCapturing] = useState(false);
   const [captureNote, setCaptureNote] = useState('');
+  const [liveFlow, setLiveFlow] = useState(false);
+  const [liveNote, setLiveNote] = useState('');
+  const [fallacyFlags, setFallacyFlags] = useState<{ key: string; label: string; evidence: string; hint: string; at: number }[]>([]);
+  const [poiWindows, setPoiWindows] = useState<{ from: number; to: number | null }[]>([]);
+  const liveCursor = useRef(0);
+  const openPoiWindow = useRef<number | null>(null);
+  const elapsedRef = useRef(elapsedSeconds);
   const captureRef = useRef<{ stream: MediaStream | null; timer: number | null; chunks: Float32Array[] }>({ stream: null, timer: null, chunks: [] });
 
   const rate = speakingRate(transcript, elapsedSeconds);
@@ -90,6 +103,87 @@ export function RoundIntelligence({ motion, side, transcript, elapsedSeconds, fr
   }, 'wsdc'), [transcript, myClaims.length, dropped.length, rate.wpm, fillers.perHundredWords, acoustic, clash.responsiveness, elapsedSeconds]);
   const poiAdvice = poiWindowAdvice({ protectedTimeSeconds: 0, remainingSeconds: Math.max(0, 300 - elapsedSeconds), durationSeconds: 300 });
   const counterCases = useMemo(() => offlineCounterCases(motion, side, entries.filter(entry => entry.side === side).map(entry => entry.text).slice(0, 5)), [motion, side, entries]);
+
+  useEffect(() => { elapsedRef.current = elapsedSeconds; }, [elapsedSeconds]);
+
+  // Live voice-to-flow: as the Web Speech transcript grows, each complete
+  // sentence is extracted into the matrix and screened by the fallacy radar.
+  useEffect(() => {
+    if (!liveFlow || transcript.length <= liveCursor.current) return;
+    const timer = window.setTimeout(() => {
+      const chunk = transcript.slice(liveCursor.current);
+      const cut = Math.max(chunk.lastIndexOf('.'), chunk.lastIndexOf('!'), chunk.lastIndexOf('?'));
+      if (cut < 12) return;
+      const text = chunk.slice(0, cut + 1);
+      liveCursor.current += cut + 1;
+      const at = Math.max(0, Math.round(elapsedRef.current));
+      const points = extractClaimsFromSpeech(text, { side: entrySide, maxPoints: 8 });
+      if (points.length) {
+        setEntries(current => {
+          const existingByText = new Map(current.map(entry => [entry.text.toLowerCase(), entry.id]));
+          const idByPoint = new Map<string, string>();
+          const created: FlowEntry[] = [];
+          for (const point of points) {
+            const key = point.text.toLowerCase();
+            const id = existingByText.get(key) ?? `live${shortId()}`;
+            idByPoint.set(point.id, id);
+            if (existingByText.has(key)) continue;
+            created.push({
+              id,
+              speech,
+              side: point.side === 'opposition' ? 'opposition' : 'proposition',
+              tag: point.kind === 'warrant' ? 'Warrant' : 'Claim',
+              text: point.text,
+              parentId: point.supports ? idByPoint.get(point.supports) ?? null : null,
+            });
+          }
+          return created.length ? [...current, ...created].slice(-160) : current;
+        });
+      }
+      const flags = detectFallacies(text);
+      if (flags.length) {
+        setFallacyFlags(current => {
+          const known = new Set(current.map(flag => `${flag.label}:${flag.evidence}`));
+          const fresh = flags
+            .filter(flag => !known.has(`${flag.label}:${flag.evidence}`))
+            .map(flag => ({ key: `${flag.label}-${at}-${Math.random().toString(36).slice(2, 5)}`, ...flag, at }));
+          return fresh.length ? [...fresh, ...current].slice(0, 8) : current;
+        });
+      }
+      setLiveNote(`${points.length} point${points.length === 1 ? '' : 's'} pulled from ${text.trim().split(/\s+/).length} words at ${stamp(at)}.`);
+    }, 700);
+    return () => window.clearTimeout(timer);
+  }, [transcript, liveFlow, entrySide, speech]);
+
+  // Timestamped POI windows: recorded while live flow runs and the floor clock
+  // has the POI window open.
+  useEffect(() => {
+    if (!liveFlow) return;
+    if (poiOpen) {
+      if (openPoiWindow.current === null) {
+        openPoiWindow.current = elapsedSeconds;
+        setPoiWindows(current => [...current, { from: elapsedSeconds, to: null }].slice(-8));
+      }
+      return;
+    }
+    if (openPoiWindow.current !== null) {
+      openPoiWindow.current = null;
+      setPoiWindows(current => current.map((windowItem, index) => index === current.length - 1 ? { ...windowItem, to: elapsedSeconds } : windowItem));
+    }
+  }, [poiOpen, liveFlow, elapsedSeconds]);
+
+  function toggleLiveFlow() {
+    setLiveFlow(current => {
+      const next = !current;
+      if (next) {
+        setLiveNote('Listening to the live transcript - new sentences flow into the matrix as you speak.');
+      } else {
+        openPoiWindow.current = null;
+        setLiveNote('Live flow paused. Everything already extracted stays in the matrix.');
+      }
+      return next;
+    });
+  }
 
   function addEntry() {
     const text = entryText.trim().slice(0, 400);
@@ -202,6 +296,24 @@ export function RoundIntelligence({ motion, side, transcript, elapsedSeconds, fr
           <select value={parentId} onChange={event => setParentId(event.target.value)} aria-label="Answers which argument?"><option value="">Standalone</option>{entries.slice(-30).map(entry => <option key={entry.id} value={entry.id}>{entry.tag}: {entry.text.slice(0, 40)}</option>)}</select>
           <button className="button secondary" type="submit" disabled={!entryText.trim()}>Add</button>
         </form>
+        <div className="ri-live">
+          <div className="ri-live-head">
+            <span className="editorial-kicker"><Radar size={11} /> Live voice-to-flow</span>
+            <button type="button" className={`button ${liveFlow ? 'secondary' : 'primary'}`} onClick={toggleLiveFlow} aria-pressed={liveFlow}>
+              {liveFlow ? <Square size={12} /> : <Mic size={13} />}{liveFlow ? 'Pause live flow' : 'Start live flow'}
+            </button>
+          </div>
+          <p className="ri-note">{liveNote || 'While you speak, the live transcript is read sentence by sentence: claims and warrants land in the matrix and the fallacy radar flags risky phrasing with timestamps.'}</p>
+          {liveFlow && <span className="ri-live-status"><i className="ri-live-dot" aria-hidden="true" /> listening · speech {speech + 1} · {stamp(elapsedSeconds)}</span>}
+          {fallacyFlags.length > 0 && <div className="ri-fallacy-radar" role="list" aria-label="Fallacy radar">
+            {fallacyFlags.map(flag => <span key={flag.key} className="ri-fallacy" role="listitem" title={flag.hint}>
+              <b>{flag.label}</b> · {stamp(flag.at)} <small>{flag.evidence}</small>
+            </span>)}
+          </div>}
+          {poiWindows.length > 0 && <div className="ri-poi-windows" role="list" aria-label="POI windows">
+            {poiWindows.map((windowItem, index) => <span key={index} className="ri-poi-window" role="listitem"><Bell size={9} /> POI {stamp(windowItem.from)}–{windowItem.to === null ? 'open' : stamp(windowItem.to)}</span>)}
+          </div>}
+        </div>
         <div className="ri-speech-editor">
           <div className="ri-speech-editor-head">
             <span className="editorial-kicker">Speech editor</span>

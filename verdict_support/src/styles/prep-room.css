@@ -1,0 +1,56 @@
+/* Prep room studio: case tree, A2 blocks and the red-team review. */
+
+.prep-room { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--vs-space-4); padding-top: var(--vs-space-6); }
+
+.prep-setup { display: grid; gap: 10px; }
+.prep-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.prep-switch { display: inline-flex; gap: 4px; padding: 4px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface-raised); }
+.prep-switch button {
+  border: 1px solid transparent; border-radius: 999px; padding: 6px 11px;
+  background: transparent; color: var(--muted); font: inherit; font-size: var(--vs-text-xs); font-weight: 700;
+}
+.prep-switch button.selected { border-color: var(--line); background: var(--surface); color: var(--brand-strong); box-shadow: var(--vs-shadow-sm); }
+
+.prep-board { display: grid; gap: 10px; }
+.prep-tabs { width: 100%; }
+.prep-lede { margin: 0 0 10px; color: var(--muted); font-size: var(--vs-text-xs); line-height: 1.55; }
+
+.prep-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 8px; margin: 10px 0; }
+.prep-summary article { padding: 10px 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-raised); }
+.prep-summary span { display: block; font-family: var(--vs-font-mono); font-size: 0.52rem; letter-spacing: 0.9px; text-transform: uppercase; color: var(--muted); margin-bottom: 4px; }
+.prep-summary p { margin: 0; font-size: var(--vs-text-xs); line-height: 1.55; }
+
+.prep-blocks { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 9px; }
+.prep-block { display: grid; gap: 7px; padding: 11px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); min-width: 0; }
+.prep-block header { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.prep-block header b { font-family: var(--vs-font-display); font-size: var(--vs-text-sm); }
+.prep-block dl { display: grid; gap: 6px; margin: 0; }
+.prep-block dl div { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 7px; }
+.prep-block dt { font-family: var(--vs-font-mono); font-size: 0.5rem; letter-spacing: 0.8px; text-transform: uppercase; color: var(--muted); padding-top: 2px; }
+.prep-block dd { margin: 0; font-size: var(--vs-text-xs); line-height: 1.55; }
+
+.prep-weighing { margin-top: 10px; padding: 10px 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-raised); }
+.prep-weighing h3 { display: flex; align-items: center; gap: 5px; margin: 0 0 6px; font-size: var(--vs-text-sm); }
+.prep-weighing ul { margin: 0; padding-left: 17px; display: grid; gap: 4px; font-size: var(--vs-text-xs); color: var(--muted); line-height: 1.5; }
+
+.prep-weakest { display: grid; gap: 6px; margin-top: 10px; padding: 10px 11px; border: 1px solid var(--accent); border-radius: 10px; background: var(--accent-soft); }
+.prep-weakest header { display: flex; align-items: center; gap: 6px; color: var(--brand-strong); }
+.prep-weakest p { margin: 0; font-size: var(--vs-text-xs); line-height: 1.55; }
+
+.prep-a2 { display: grid; gap: 6px; margin-bottom: 9px; padding: 11px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface-raised); }
+.prep-a2 header { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.prep-a2 ul { margin: 0; padding-left: 17px; display: grid; gap: 5px; font-size: var(--vs-text-xs); line-height: 1.55; }
+
+.prep-attacks { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 9px; }
+.prep-attack { display: grid; gap: 6px; padding: 11px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface); border-left-width: 4px; min-width: 0; }
+.prep-attack.severity-high { border-left-color: var(--brand); }
+.prep-attack.severity-medium { border-left-color: var(--accent); }
+.prep-attack.severity-low { border-left-color: var(--line); }
+.prep-attack header { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.prep-attack p { margin: 0; font-size: var(--vs-text-xs); line-height: 1.55; }
+.prep-attack .prep-judge { color: var(--muted); }
+.prep-attack .prep-response { padding: 6px 8px; border-radius: 8px; background: var(--surface-raised); }
+
+@media (max-width: 560px) {
+  .prep-block dl div { grid-template-columns: 1fr; gap: 1px; }
+}

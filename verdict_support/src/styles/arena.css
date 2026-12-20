@@ -708,6 +708,37 @@
 .arena-attack-line { stroke: color-mix(in srgb, var(--muted) 70%, var(--ink)); }
 
 /* ---- Speech editor, grading guide and live drill ---- */
+.ri-live {
+  display: grid; gap: 6px; margin-bottom: 9px;
+  padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--surface-raised);
+}
+.ri-live-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.ri-live-head .editorial-kicker { display: inline-flex; align-items: center; gap: 5px; }
+.ri-live-head .button { padding: 6px 10px; font-size: var(--vs-text-xs); }
+.ri-live-status {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-family: var(--vs-font-mono); font-size: 0.56rem; letter-spacing: 0.6px;
+  text-transform: uppercase; color: var(--muted);
+}
+.ri-live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--brand); animation: ri-live-pulse 1.4s ease-in-out infinite; }
+@keyframes ri-live-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+.ri-fallacy-radar { display: flex; flex-wrap: wrap; gap: 5px; }
+.ri-fallacy {
+  display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%;
+  padding: 4px 8px; border: 1px solid var(--accent); border-radius: 999px;
+  background: var(--accent-soft); font-size: 0.58rem; color: var(--ink);
+}
+.ri-fallacy b { color: var(--brand-strong); white-space: nowrap; }
+.ri-fallacy small { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+.ri-poi-windows { display: flex; flex-wrap: wrap; gap: 5px; }
+.ri-poi-window {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 3px 7px; border: 1px solid var(--line); border-radius: 999px;
+  background: var(--surface); font-family: var(--vs-font-mono); font-size: 0.54rem; color: var(--muted);
+}
+@media (prefers-reduced-motion: reduce) { .ri-live-dot { animation: none; } }
+
 .ri-speech-editor { display: grid; gap: 7px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
 .ri-speech-editor-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .ri-speech-editor-head .editorial-kicker { flex: 1; }

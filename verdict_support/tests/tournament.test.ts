@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { computeStandings, glickoUpdate, hasMet, newGlickoRating, parseBallotLines, perfectMatching, powerPair, seedBracket, type TournamentTeam } from '../src/lib/tournament.ts';
+import { computeStandings, glickoUpdate, hasMet, newGlickoRating, parseBallotLines, perfectMatching, powerPair, seedBracket, speakerPointDistribution, type TournamentTeam } from '../src/lib/tournament.ts';
 
 const teams: TournamentTeam[] = [
   { id: 'alpha', name: 'Alpha' }, { id: 'beta', name: 'Beta' },
@@ -87,4 +87,23 @@ test('perfect matching avoids rematches and handles odd fields', () => {
   assert.equal(odd.matches.length, 2);
   assert.equal(odd.unmatched.length, 1);
   assert.deepEqual(perfectMatching(['a', 'b']) , { matches: [['a', 'b']], unmatched: [] });
+});
+
+test('speaker-point bands summarise the scale honestly', () => {
+  const bands = speakerPointDistribution([
+    { ranks: ['alpha', 'beta'], speakerPoints: { alpha: 75, beta: 74 } },
+    { ranks: ['beta', 'alpha'], speakerPoints: { alpha: 76, beta: 72 } },
+  ]);
+  assert.deepEqual(bands.map(band => band.label), ['72-74', '74-76', '76-78']);
+  assert.equal(bands.reduce((sum, band) => sum + band.count, 0), 4);
+  assert.equal(bands.find(band => band.label === '74-76')?.count, 2);
+  assert.deepEqual(speakerPointDistribution([]), []);
+  assert.deepEqual(speakerPointDistribution([{ ranks: ['alpha', 'beta'] }]), []);
+});
+
+test('ballot lines carry optional speaker points without changing ranks', () => {
+  const ballots = parseBallotLines('alpha:76, beta (74), gamma\ncharlie; bravo');
+  assert.deepEqual(ballots[0].ranks, ['alpha', 'beta', 'gamma']);
+  assert.deepEqual(ballots[0].speakerPoints, { alpha: 76, beta: 74 });
+  assert.equal(ballots[1].speakerPoints, undefined);
 });
