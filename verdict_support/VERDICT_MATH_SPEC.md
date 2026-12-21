@@ -212,6 +212,61 @@ novelty = H(S_t | S_<t) / H(S_t)
 repetitive. Cross-entropy of one speech under another's distribution exposes
 talking past.
 
+## 17. TrueSkill-2 Expectation Propagation
+
+Each speaker is a Gaussian skill `s_i ~ N(μ_i, σ_i²)`. A team performance is
+
+```
+T_t = Σ_i w_i (s_i + ε_i) ,   ε_i ~ N(0, β²)
+Var(T_t) = Σ_i w_i²(σ_i² + β²) + 2 Σ_{i<j} w_i w_j ρ_ij β²
+```
+
+so a positively correlated squad is *less* certain than the sum of its members.
+Each ranked pair contributes a probit factor on `d = T_a − T_b` (a draw is the
+interval `|d| < ε`), matched to its first two moments (`v`, `w`):
+
+```
+c² = Var_a + Var_b + noise²
+t  = (μ_a − μ_b)/c
+v  = φ(t)/Φ(t),           w = v(v + t)          (win)
+μ_a' = μ_a + Var_a/c · v,  μ_b' = μ_b − Var_b/c · v
+σ_a'² = σ_a²(1 − σ_a²/c² · w)
+```
+
+Messages are kept per pair factor, cavities are the marginal minus that
+message, and damping `0.8` is applied until the means move less than `1e-6`.
+The draw factor is integrated as an interval by Simpson quadrature so equal
+teams stay exactly equal. Between rounds, `σ² ← σ² + τ²·elapsed` re-opens
+uncertainty; the display rating is `μ − 3σ`.
+
+## 18. Double-blind ballot seal
+
+For round secret `k` and round id `r`, `salt = SHA-256(k | r)`. Speaker aliases
+are `Debater-<letter><digit>` drawn from the salted digest, teams are
+`Prop-7X` / `Opp-7X`; collisions are resolved deterministically. The mapping is
+sealed as
+
+```
+sealed = mapping XOR SHA-256(salt | stream | counter)...
+commit = SHA-256(salt | commit | mapping)
+```
+
+Only the sealed blob, the commitment and the alias cards are public. The
+mapping opens only when the round is locked and only with a secret that
+reproduces the commitment; each ballot carries its own commitment over the
+canonical ballot payload.
+
+## 19. Independent peer-review appeals
+
+A contested ballot is screened for conflicts (same school or club, coach,
+prior round, declared conflict, the original judge). The surviving panel ranks
+`uphold / recalibrate / rejudge`. Judge reliability is the Dawid-Skene
+confusion-matrix diagonal, turned into ballot multiplicity `1 + 4r`, then
+aggregated with Schulze beatpaths: the Condorcet winner is the remedy, and a
+cycle is reported as its Smith set. A recalibration is only material when the
+robust Huber consensus of the panel's proposed scores differs from the original
+by at least the materiality threshold.
+
 ## Parity
 
 `python_tests/test_verdict_math.py` loads `math_parity_fixture.json`, generated

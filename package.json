@@ -6,6 +6,10 @@
     "dev": "npm --prefix verdict_support run dev",
     "start": "npm --prefix verdict_support start",
     "build": "npm --prefix verdict_support run build",
-    "test": "npm --prefix verdict_support test"
+    "test": "npm --prefix verdict_support test",
+    "mobile": "npm --prefix mobile-app run start",
+    "mobile:test": "npm --prefix mobile-app test",
+    "mobile:typecheck": "npm --prefix mobile-app run typecheck",
+    "mobile:export": "npm --prefix mobile-app run export"
   }
 }

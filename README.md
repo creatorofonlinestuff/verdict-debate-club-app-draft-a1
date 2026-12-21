@@ -76,9 +76,9 @@ The interface follows **Papertrail · TEA**: Plus Jakarta Sans for UI, Lora for 
 
 ```
 Verdict_Support_Web_App/
-├── verdict_support/          The application
+├── verdict_support/          The web application
 │   ├── src/                  React frontend
-│   │   ├── lib/              Pure engines (arena, dung, dossier, rbac, flow, tournament…)
+│   │   ├── lib/              Pure engines (arena, dung, dossier, rbac, flow, tournament, math…)
 │   │   ├── components/       Views (Arena, FlowLab, StimuliDossier, AdminDashboard…)
 │   │   └── styles/           tokens → themes → papertrail skin → feature layers
 │   ├── api/                  Vercel serverless entry + Python and Go functions
@@ -87,6 +87,10 @@ Verdict_Support_Web_App/
 │   ├── python/ python_tests/ Local Python helpers and their tests
 │   ├── go-engine/            Canonical Go package with tests
 │   └── tests/                Node test suite
+├── mobile-app/               Expo / React Native client
+│   ├── src/core/             Re-exports the web fairness core (one source of truth)
+│   ├── src/screens/          Join · Timer · Ballot · Adjudicate · Fairness
+│   └── tests/                Core-parity, timer and ballot invariants
 ├── crypto-engine/            Rust integrity helper
 └── package.json              Workspace convenience scripts
 ```
@@ -136,6 +140,10 @@ From the repository root:
 | `npm run dev` / `npm start` | Local dev server (`server.mjs`) |
 | `npm run build` | TypeScript validation + production build |
 | `npm test` | Node test suite |
+| `npm run mobile` | Expo dev server for `mobile-app/` |
+| `npm run mobile:test` | Mobile core-parity, timer and ballot tests |
+| `npm run mobile:typecheck` | Mobile TypeScript check |
+| `npm run mobile:export` | Bundle web + iOS + Android JS (no native SDK) |
 
 Inside `verdict_support/` you also get `npm run typecheck:api` (strict serverless check), `go test ./...` in `go-engine/`, and `python -m unittest discover -s python_tests -v`.
 
@@ -145,11 +153,16 @@ Inside `verdict_support/` you also get `npm run typecheck:api` (strict serverles
 
 ```powershell
 cd verdict_support
-npm test                                        # 209 TypeScript tests
+npm test                                        # 509 TypeScript tests
 python -m unittest discover -s python_tests -v   # 9 Python analyzer tests
 npx tsc -b                                      # frontend typecheck
 npm run typecheck:api                           # serverless typecheck
 npm run build                                   # production build
+
+cd ../mobile-app
+npm test                                        # shared-core parity + timer + ballot
+npx tsc --noEmit                                # mobile typecheck
+npx expo export                                 # web/iOS/Android JS bundles
 ```
 
 The suite covers adaptive estimation, assessment aggregation, flow analysis, tournament and Glicko-2 maths, Dung argumentation, arena timing, RBAC mirrors, motion synthesis, dossier parsing, offline queues, crypto, integrity and the serverless router.

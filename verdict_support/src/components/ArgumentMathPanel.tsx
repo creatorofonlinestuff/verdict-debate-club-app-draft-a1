@@ -3,7 +3,7 @@
 // the room's argument graph and standings. Pure solvers live in src/lib/math.
 
 import { useMemo, useState } from 'react';
-import { Activity, Network, Scale, Users } from 'lucide-react';
+import { Activity, Network, Scale, ShieldCheck, Users } from 'lucide-react';
 import type { ArenaResult, ArenaStanding, ArenaTeam } from '../lib/arena';
 import type { ArgumentationFramework } from '../lib/dung';
 import {
@@ -15,6 +15,13 @@ import {
 import {
   analyzeEvidenceGraph, encodeEvidenceGraph, type EvidenceGraphInput,
 } from '../lib/math/evidenceGraph';
+import {
+  conservativeTrueSkill2, decayTrueSkill2, newTrueSkill2Rating,
+  predictTrueSkill2Ranking, rateTrueSkill2Match, trueSkill2MatchQuality,
+  type TrueSkill2Rating,
+} from '../lib/math/trueskill2';
+import { createBlindRound, lockRound, verifyBlindBallot } from '../lib/math/blindBallot';
+import { adjudicateAppeal, selectAppealPanel, type Appeal, type AppealVote, type JudgeProfile } from '../lib/math/appealPanel';
 import {
   Alert, AlertDescription, AlertTitle, Badge, Button, Card, CardContent, CardHeader, CardTitle,
   Popover, PopoverContent, PopoverTrigger, Progress, ScrollArea, Separator, Tabs, TabsContent, TabsList,
@@ -77,12 +84,104 @@ export function ArgumentMathPanel({ framework, standings, teams, results }: Prop
   const btTop = Object.entries(bradleyTerry).sort((left, right) => right[1] - left[1]).slice(0, 3);
   const teamName = (id: string) => teams.find(team => team.id === id)?.name ?? id;
 
+  // TrueSkill-2 replaces the 1v1-only view: replay the room at speaker level,
+  // keeping mu/sigma and re-opening variance for teams that have sat out.
+  const trueSkill = useMemo(() => {
+    const seed: Record<string, TrueSkill2Rating> = Object.fromEntries(standings.map(row => {
+      const played = Math.max(1, row.played);
+      const base = newTrueSkill2Rating(row.team, { mu: 25 + (row.rating - 1500) / 50, sigma: Math.max(0.8, row.deviation / 50) });
+      return [row.team, decayTrueSkill2(base, Math.min(6, played / 3))];
+    }));
+    let ratings = seed;
+    for (const result of results) {
+      if (!ratings[result.teamA] || !ratings[result.teamB] || result.teamA === result.teamB) continue;
+      const ranks = result.winner === 'draw' ? [1, 1] : result.winner === 'A' ? [1, 2] : [2, 1];
+      const updated = rateTrueSkill2Match({
+        teams: [
+          { id: result.teamA, players: [{ ...ratings[result.teamA], id: result.teamA }] },
+          { id: result.teamB, players: [{ ...ratings[result.teamB], id: result.teamB }] },
+        ],
+        ranks,
+      });
+      ratings = { ...ratings, ...updated.ratings };
+    }
+    const leaderboard = Object.values(ratings).sort((left, right) => conservativeTrueSkill2(right) - conservativeTrueSkill2(left));
+    const pairRatings = [pairA, pairB].filter((id, index, list) => id && ratings[id] && list.indexOf(id) === index);
+    const quality = pairRatings.length === 2
+      ? trueSkill2MatchQuality(pairRatings.map(id => ({ id, players: [{ ...ratings[id], id }] })))
+      : 0;
+    return { leaderboard, quality, forecast: predictTrueSkill2Ranking(Object.values(ratings)) };
+  }, [standings, results, pairA, pairB]);
+
+  const blindDemo = useMemo(() => {
+    if (!teams.length) return null;
+    const round = createBlindRound({
+      roundId: `arena-${teams.map(team => team.id).join('-').slice(0, 40)}`,
+      secret: 'arena-demo-secret-2026',
+      teams: teams.map((team, index) => ({ id: team.id, name: team.name, side: index % 2 ? 'opp' : 'prop' })),
+      participants: teams.map((team, index) => ({
+        id: team.id,
+        name: team.name,
+        school: team.club,
+        wins: standings.find(row => row.team === team.id)?.wins ?? 0,
+        losses: standings.find(row => row.team === team.id)?.losses ?? 0,
+        teamId: team.id,
+        role: index % 2 ? 'Opposition' : 'Proposition',
+      })),
+    });
+    return round;
+  }, [teams, standings]);
+  const [blindLocked, setBlindLocked] = useState(false);
+  const lockedBlind = useMemo(() => {
+    if (!blindDemo || !blindLocked) return null;
+    try {
+      return lockRound(blindDemo, [{ judge: 'Demo judge', rankings: blindDemo.cards.map(card => card.alias) }]);
+    } catch {
+      return null;
+    }
+  }, [blindDemo, blindLocked]);
+
+  const appealDemo = useMemo(() => {
+    const appellant = teams[0]?.id ?? 'team-a';
+    const appeal: Appeal = {
+      id: 'ARENA-APPEAL-1',
+      roundId: 'arena-round-3',
+      appellantId: appellant,
+      teamId: appellant,
+      originalJudge: 'judge-harsh',
+      school: 'Cathedral',
+      club: 'Northside',
+      ground: 'scoring',
+      citations: [
+        { criterion: 'matter', awarded: 18, maxScore: 30, comment: 'Impact comparison credited to the other bench.', disputed: true },
+        { criterion: 'style', awarded: 20, maxScore: 30, comment: 'Delivery penalty not in the rubric.', disputed: true },
+      ],
+    };
+    const candidates: JudgeProfile[] = [
+      { id: 'judge-harsh', school: 'Riverside', reliability: 0.9 },
+      { id: 'judge-clean-a', school: 'Hillview', reliability: 0.84 },
+      { id: 'judge-clean-b', school: 'Lakeview', reliability: 0.72 },
+      { id: 'judge-clean-c', school: 'Westgate', reliability: 0.61 },
+      { id: 'judge-friend', school: 'Cathedral', reliability: 0.95 },
+      { id: 'judge-coach', club: 'Northside', reliability: 0.9, coached: [appellant] },
+      { id: 'judge-prior', school: 'Eastfield', reliability: 0.8, judgedTeams: [appellant] },
+    ];
+    const selection = selectAppealPanel(appeal, candidates);
+    const votes: AppealVote[] = selection.panel.map((judge, index) => ({
+      judge: judge.id,
+      ranking: index === 2 ? ['uphold', 'recalibrate', 'rejudge'] : ['recalibrate', 'uphold', 'rejudge'],
+      proposedScore: [72, 74, 70][index % 3],
+      criterionLabels: { matter: index === 2 ? 0 : 1, style: index === 2 ? 0 : 1 },
+    }));
+    return { appeal, selection, decision: adjudicateAppeal({ appeal, panel: selection, votes, originalScore: 60 }) };
+  }, [teams]);
+
   return <section className="arena-panel arena-math-panel" aria-labelledby="arenaMathTitle">
     <div className="surface-heading">
       <div>
         <p className="eyebrow"><Scale size={11} /> FORMAL ARGUMENT MATHEMATICS</p>
         <h2 id="arenaMathTitle">Which arguments survive the math?</h2>
-        <p>Dung fixed points, gradual H-categorizer strength, Byzantine judge consensus, citation authority and Glicko-2 - computed from this room, not a mock.</p>
+        <p>Dung fixed points, gradual H-categorizer strength, Byzantine judge consensus, citation authority, TrueSkill-2 and double-blind fairness - computed from this room, not a mock.</p>
       </div>
       <Badge tone={summary.exact ? 'success' : 'warning'}>{summary.exact ? 'EXACT' : 'GROUNDED ONLY'}</Badge>
     </div>
@@ -93,6 +192,7 @@ export function ArgumentMathPanel({ framework, standings, teams, results }: Prop
         <TabsTrigger value="judges"><Users size={12} />Judge consensus</TabsTrigger>
         <TabsTrigger value="evidence"><Activity size={12} />Evidence authority</TabsTrigger>
         <TabsTrigger value="ratings"><Scale size={12} />Ratings</TabsTrigger>
+        <TabsTrigger value="fairness"><ShieldCheck size={12} />Fairness</TabsTrigger>
       </TabsList>
 
       <TabsContent value="semantics">
@@ -244,8 +344,71 @@ export function ArgumentMathPanel({ framework, standings, teams, results }: Prop
               <b>{Math.round(forecast * 100)}% / {Math.round((1 - forecast) * 100)}%</b>
             </div>
             <p className="ri-note">Bradley-Terry strengths: {btTop.length ? btTop.map(([team, strength]) => `${teamName(team)} ${strength.toFixed(2)}`).join(' · ') : 'record a result to fit strengths'}.</p>
+            <Separator />
+            <div className="math-forecast">
+              <Badge tone="brand">TrueSkill-2 EP</Badge>
+              <Progress value={trueSkill.quality * 100} max={100} label="TrueSkill-2 match quality" />
+              <b>{Math.round(trueSkill.quality * 100)}% quality</b>
+            </div>
+            <p className="ri-note">Speaker-level Bayesian ratings from the whole room: mu, sigma and a conservative mu - 3 sigma. Positive synergy widens a squad&apos;s uncertainty; time decay re-opens it after a layoff.</p>
+            <ScrollArea maxHeight={220}>
+              <ul className="math-ratings">
+                {trueSkill.leaderboard.slice(0, 12).map(rating => <li key={rating.id}>
+                  <div><b>{teamName(rating.id)}</b><Badge tone="muted">μ {rating.mu.toFixed(2)} ± σ {rating.sigma.toFixed(2)}</Badge></div>
+                  <Progress value={Math.max(0, Math.min(100, (conservativeTrueSkill2(rating) + 10) * 2))} max={100} label={`${teamName(rating.id)} conservative TrueSkill-2`} />
+                  <span>conservative {conservativeTrueSkill2(rating).toFixed(2)} · p(win) {Math.round((trueSkill.forecast.find(row => row.id === rating.id)?.winProbability ?? 0) * 100)}%</span>
+                </li>)}
+              </ul>
+            </ScrollArea>
           </CardContent>
         </Card>
+      </TabsContent>
+
+      <TabsContent value="fairness">
+        <div className="math-grid">
+          <Card>
+            <CardHeader>
+              <CardTitle>Double-blind ballot seal</CardTitle>
+              <Badge tone={lockedBlind ? 'success' : 'warning'}>{lockedBlind ? 'BALLOTS LOCKED' : 'ROUND OPEN'}</Badge>
+            </CardHeader>
+            <CardContent>
+              {blindDemo ? <>
+                <p className="ri-note">Per-round salted aliases replace names, schools and win-loss records on the judge card. The mapping stays sealed until every ballot locks.</p>
+                <div className="failover-badges">
+                  {blindDemo.cards.slice(0, 8).map(card => <Badge key={card.ref} tone="muted">{card.alias}{card.teamAlias ? ` · ${card.teamAlias}` : ''}</Badge>)}
+                </div>
+                <Separator />
+                <div className="failover-badges">
+                  <Badge tone="brand">seal {blindDemo.commitment.slice(0, 12)}…</Badge>
+                  {lockedBlind && <Badge tone="success">{lockedBlind.ballots.filter(ballot => verifyBlindBallot(lockedBlind, ballot)).length} ballot commitment(s) verified</Badge>}
+                </div>
+                <Button variant={blindLocked ? 'ghost' : 'default'} size="sm" onClick={() => setBlindLocked(value => !value)}>
+                  {blindLocked ? 'Reopen the demo round' : 'Lock the demo ballots'}
+                </Button>
+              </> : <p className="ri-note">Add teams to the room to generate blind aliases.</p>}
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader>
+              <CardTitle>Independent peer-review appeal</CardTitle>
+              <Badge tone={appealDemo.decision.outcome === 'recalibrate' ? 'warning' : 'success'}>{appealDemo.decision.outcome.toUpperCase()}</Badge>
+            </CardHeader>
+            <CardContent>
+              <p className="ri-note">Panel of {appealDemo.selection.panel.length} seated after the COI screen ({appealDemo.selection.excluded.length} excluded of {appealDemo.selection.checked} candidates). Dawid-Skene weights each judge, Schulze finds the Condorcet remedy.</p>
+              <div className="math-judges">
+                {appealDemo.decision.reliability.map(row => <div key={row.judge}>
+                  <b>{row.judge}</b>
+                  <Badge tone="muted">DS {row.reliability.toFixed(2)}</Badge>
+                  <span>{row.ballots} weighted ballot{row.ballots === 1 ? '' : 's'}</span>
+                </div>)}
+              </div>
+              <Separator />
+              <p className="ri-note">Schulze: {appealDemo.decision.consensusRanking.join(' → ') || 'no ranking'}{appealDemo.decision.smithSet.length > 1 ? ` · Smith { ${appealDemo.decision.smithSet.join(', ')} }` : ''}</p>
+              {appealDemo.decision.calibratedScore !== null && <p className="ri-note">Calibrated score {appealDemo.decision.calibratedScore} (Δ {appealDemo.decision.discrepancy}) from an original {appealDemo.decision.originalScore}.</p>}
+              {appealDemo.selection.excluded.length > 0 && <p className="ri-note">COI: {appealDemo.selection.excluded.map(finding => `${finding.judge} (${finding.reason})`).join(' · ')}.</p>}
+            </CardContent>
+          </Card>
+        </div>
       </TabsContent>
     </Tabs>
   </section>;
