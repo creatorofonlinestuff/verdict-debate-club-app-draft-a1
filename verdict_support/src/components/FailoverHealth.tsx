@@ -120,7 +120,6 @@ function FailoverHealthBody() {
   const [wal, setWal] = useState<VerdictQueueStats | null>(null);
   const [walState, setWalState] = useState<'opening' | 'ready' | 'unavailable'>('opening');
   const walRef = useRef<VerdictQueue | null>(null);
-  const walSequence = useRef(0);
 
   const secret = useMemo(() => {
     const bytes = new Uint8Array(32);
@@ -191,8 +190,7 @@ function FailoverHealthBody() {
   async function appendToWal() {
     const opened = walRef.current;
     if (!opened) return;
-    walSequence.current += 1;
-    const entry = await opened.append('submission', { motion: motion.trim().slice(0, 120), round: walSequence.current });
+    const entry = await opened.append('submission', { motion: motion.trim().slice(0, 120), round: (wal?.total ?? 0) + 1 });
     setWal(await opened.stats());
     toast({ title: 'Round written to the WAL', description: `${entry.id.slice(0, 12)}… · idem ${entry.idempotencyKey.slice(0, 14)}…`, tone: 'success' });
   }

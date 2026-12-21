@@ -14,6 +14,7 @@ import { ResilientStorage } from '../lib/resilientStorage';
 import { RoundIntelligence } from './RoundIntelligence';
 import { SparringRoom } from './SparringRoom';
 import { FailoverHealthPanel } from './FailoverHealth';
+import { ArgumentMathPanel } from './ArgumentMathPanel';
 import { DEFAULT_AUDIENCES, analyseForAudience, normalizeVaf } from '../lib/models/vaf';
 import { expectedUtility, sanitizeChain } from '../lib/models/impact';
 import { CalcPopover } from './CalcPopover';
@@ -565,6 +566,8 @@ export function Arena() {
           </div>
           {attacks.length > 0 && <div className="arena-attack-list">{attacks.map(([from, to]) => <span key={`${from}->${to}`}>{from} → {to}<button type="button" onClick={() => setAttacks(current => current.filter(pair => !(pair[0] === from && pair[1] === to)))} aria-label={`Remove attack ${from} to ${to}`}><Trash2 size={11} /></button></span>)}</div>}
         </section>
+
+        <ArgumentMathPanel framework={framework} standings={standings} teams={teams} results={results} />
 
         <RoundIntelligence motion={motion} side="proposition" transcript={transcript} elapsedSeconds={Math.max(0, (segment?.durationSeconds ?? 0) - remaining)} framework={framework} speechNames={segments.map(item => item.name)} onExtractArguments={absorbExtracted} poiOpen={poiOpen} />
 

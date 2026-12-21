@@ -9,9 +9,12 @@ for the cloud path, and Python/Go helper runtimes.
 - `src/` - frontend: `lib/` pure engines (aggregation, assessment, flow, greeting, guest, motion generator, board framework), `components/` views, `styles/` layered CSS.
   - `src/styles/papertrail.css` is the single visual skin (Papertrail · TEA design language). The legacy `src/styles.css` and `src/comfort.css` are gone; add new rules to the layered files, never a second legacy sheet.
   - `src/lib/arena.ts`, `src/lib/dung.ts` - live-arena formats, floor clock, Glicko-2 standings and Dung grounded/preferred extensions.
+  - `src/lib/math/` - exact solvers over bitmask + CSR graphs: `argumentSemantics.ts` (Dung grounded/admissible/preferred/complete/stable extensions and gradual H-categorizer), `judgeConsensus.ts` (Huber/Mahalanobis multi-judge consensus, Glicko-2 in mu/phi/sigma, Bradley-Terry MM), `evidenceGraph.ts` (Personalized PageRank authority, Tarjan citation cycles, reachability invariants), `simhash.ts` (64-bit near-duplicate fingerprints) and `argument-graph.ts` (compact graph codec).
+  - `src/lib/sync/verdictQueue.ts` - IndexedDB WAL + Delta-CRDT submission queue with idempotency keys, Sparse Merkle verification and bounded backoff.
+  - `src/components/ArgumentMathPanel.tsx` - arena tabs for formal semantics, judge consensus, evidence authority and Glicko-2 telemetry; `FailoverHealth.tsx` covers auth/sync/WAL and the streaming rubric.
   - `src/lib/dossier.ts` - evidence dossier helpers (YouTube parsing, balanced briefs, excerpt-to-card forging).
   - `src/lib/client-rbac.ts` - offline RBAC sandbox persisted through `resilientStorage` with an outbox.
-  - `src/components/Arena.tsx` serves the standalone `/arena/:roomCode` route (resolved in `src/main.tsx`).
+  - `src/components/Arena.tsx` serves the standalone `/arena/:roomCode` route (resolved in `src/main.tsx`). It is lazy-loaded so the entry chunk stays below the bundle budget; `vite.config.ts` splits vendor code with `manualChunks`.
   - `src/components/ui/` - shadcn-style primitives (Tabs, Dialog/Sheet, Popover, Tooltip, Badge, Table, Command) built on Radix, `cmdk` and `lucide-react`; styles live in `src/styles/editorial.css`.
   - `src/components/CryptoIntegrityPanel.tsx` - the Tournament Command Center integrity tab: LSAG ring ballots, the ML-KEM-768 + X25519 motion vault, and the SHA3-256 sparse Merkle tabulation ledger.
   - `docs/visual-audit/` - the Playwright route x viewport checklist and captured screenshots.

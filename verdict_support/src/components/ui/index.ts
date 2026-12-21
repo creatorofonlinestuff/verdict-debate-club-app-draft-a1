@@ -1,4 +1,6 @@
 export { Badge } from './badge';
+export { Button, type ButtonVariant, type ButtonSize } from './button';
+export { Separator } from './separator';
 export { Tabs, TabsContent, TabsList, TabsTrigger } from './tabs';
 export { Dialog, DialogClose, DialogContent, DialogTrigger, SheetContent } from './dialog';
 export { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from './popover';

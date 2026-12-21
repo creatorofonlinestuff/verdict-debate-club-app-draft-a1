@@ -30,6 +30,15 @@ The existing foundation migration defines profiles, clubs, memberships, mentor a
 - `src/components/FailoverHealth.tsx` surfaces the auth tier, database mode, Merkle root, queue replay, IndexedDB WAL controls, argument-graph badges and the live rubric stream in the arena.
 - `tests/chaos-failover.test.ts` injects flapping auth providers, database outages across a storage reload, truncated/corrupt slow-3G streams and cache stampedes; `tests/grading-frames.test.ts` checks the server frames against the browser decoder and the >65% payload reduction.
 
+## Argument mathematics and bundle budget
+
+- `src/lib/math/argumentSemantics.ts` encodes AF = (A, R) as bitmask + CSR (outgoing and reverse rows) and solves Dung semantics exactly: the grounded extension is the least fixed point of F(S) = { a | every attacker of a is attacked by S }; admissible, preferred, complete and stable sets enumerate subsets up to 18 arguments and degrade to the grounded result beyond the cap. The gradual H-categorizer iterates v_i = w_i / (1 + Σ attacker values) and reports convergence.
+- `src/lib/math/judgeConsensus.ts` aggregates multi-persona rubric vectors with a Huber M-estimator over robust (MAD-scaled) Mahalanobis distances, so a hallucinated judge is down-weighted instead of averaged in. Glicko-2 stays in its native (mu, phi, sigma) scale using the canonical Glickman update, and Bradley-Terry strengths are fitted with the MM algorithm.
+- `src/lib/math/evidenceGraph.ts` runs Personalized PageRank with the audited claim as the reset vector and names circular citations with Tarjan SCC plus reachability closure over adjacency bitmasks. `analyzeEvidenceGraph` also reports unsupported leaps and authority ranks.
+- `src/components/ArgumentMathPanel.tsx` renders the four views (semantics, judge consensus, evidence authority, ratings) in the arena; `FailoverHealth.tsx` keeps the streaming rubric and IndexedDB WAL controls.
+- Bundle budget: `src/main.tsx` lazy-loads the arena route and `vite.config.ts` splits Supabase, Firebase, React, crypto, UI, icons and data vendors into separate chunks. The production build has no chunk above 500 kB (entry ~477 kB).
+- Tests: `tests/argument-semantics.test.ts`, `tests/judge-consensus.test.ts` and `tests/evidence-graph.test.ts` cover fixed-point convergence, cyclic attacks, H-categorizer monotonicity, Byzantine outlier rejection, Glicko-2 updates, Bradley-Terry fitting, circular citations and the <2 ms evidence analysis.
+
 ## Trust and deployment boundaries
 
 The local server includes input validation, role checks, scoped student reads, expiring one-time invitation codes, HTTP-only sessions and basic per-process rate limits. This is a development/evaluation service, not an internet deployment service. It lacks account recovery mail, account verification, persistent rate limiting, a managed database, encrypted backups, security monitoring and an audited club-administration process.

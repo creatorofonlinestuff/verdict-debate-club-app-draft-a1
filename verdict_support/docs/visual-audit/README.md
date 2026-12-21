@@ -69,3 +69,28 @@ Radix packages, `cmdk` and `lucide-react` (see `src/components/ui/`).
 The latest pass was driven live through the Playwright MCP browser against
 `localhost:3000` at 1440x900 and 390x844, with the shadcn MCP registry consulted
 for the Tabs and Badge primitives.
+
+## Latest capture (formal argument mathematics)
+
+- `screens/math-semantics-desktop.png`, `math-judges-desktop.png`,
+  `math-evidence-desktop.png`, `math-ratings-desktop.png` - the four
+  Argument mathematics tabs on `/arena/audit-room` at 1440x900, driven through
+  the Playwright MCP browser.
+- `screens/math-semantics-mobile.png`, `math-ratings-mobile.png` - the same
+  panel at 390x844. Every tab was measured after switching:
+  `documentElement.scrollWidth === clientWidth` (375) and the panel matches
+  (341), with zero console errors.
+- `screens/failover-grading-desktop.png` - the replayed Failover panel:
+  streaming rubric (6/6 slots), SimHash near-duplicate hit (Δ 3 bits, 1.8ms),
+  and the IndexedDB WAL after a verified Merkle root.
+
+Fixed during this pass:
+
+- The Glicko-2 table clipped its rating column at 390px; ratings are now a
+  compact per-team list with the μ/φ/σ line beneath.
+- The ratings forecast grid put the second select in the auto track, clipping
+  the first team name. Both selects now share `minmax(0, 1fr)`.
+- The multi-judge agreement metric was dominated by one outlier's raw
+  Mahalanobis distance; it now reports the share of panel influence retained
+  after Huber weighting (68% in the audited panel, with the erratic judge
+  flagged at weight 0.03).

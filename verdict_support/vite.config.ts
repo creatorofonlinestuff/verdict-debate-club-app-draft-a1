@@ -10,6 +10,10 @@ export default defineConfig({
           if (id.includes('/node_modules/@supabase/')) return 'supabase';
           if (id.includes('/node_modules/firebase/') || id.includes('/node_modules/@firebase/')) return 'firebase';
           if (id.includes('/node_modules/react') || id.includes('/node_modules/scheduler/')) return 'react-vendor';
+          if (id.includes('/node_modules/@noble/') || id.includes('/node_modules/hash-wasm/')) return 'crypto-vendor';
+          if (id.includes('/node_modules/@radix-ui/') || id.includes('/node_modules/cmdk/')) return 'ui-vendor';
+          if (id.includes('/node_modules/lucide-react/')) return 'icons-vendor';
+          if (id.includes('/node_modules/idb/') || id.includes('/node_modules/clsx/')) return 'data-vendor';
         },
       },
     },

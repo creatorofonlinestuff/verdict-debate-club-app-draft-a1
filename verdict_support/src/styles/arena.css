@@ -808,3 +808,42 @@
   border: 1px solid var(--line); border-radius: 8px; background: var(--surface-raised);
 }
 .failover-graph-node b { margin-right: 2px; font-family: var(--vs-font-mono); font-size: 0.56rem; letter-spacing: 0.4px; }
+
+/* ---- Argument mathematics ---- */
+.arena-math-panel { grid-column: span 12; }
+.math-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 9px; margin-bottom: 9px; }
+.math-bars { display: grid; gap: 7px; margin: 0; padding: 0 2px 0 0; list-style: none; }
+.math-bars li { display: grid; gap: 3px; min-width: 0; }
+.math-bars li > div { display: flex; justify-content: space-between; gap: 8px; font-size: var(--vs-text-xs); }
+.math-bars li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.math-bars li b { font-family: var(--vs-font-mono); font-variant-numeric: tabular-nums; }
+.math-judges { display: grid; gap: 6px; }
+.math-judges > div { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-raised); }
+.math-judges b { font-size: var(--vs-text-xs); }
+.math-judges span { margin-left: auto; font-family: var(--vs-font-mono); font-size: 0.56rem; color: var(--muted); }
+.math-consensus { display: grid; gap: 6px; margin-top: 8px; }
+.math-consensus > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(80px, 1.2fr) auto; align-items: center; gap: 8px; font-size: var(--vs-text-xs); }
+.math-consensus span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.math-consensus b { font-family: var(--vs-font-mono); font-variant-numeric: tabular-nums; }
+.math-ranking { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.math-ranking li { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-raised); font-size: var(--vs-text-xs); }
+.math-ranking li span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.math-ranking li b { font-family: var(--vs-font-mono); font-variant-numeric: tabular-nums; }
+.math-forecast { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 6px; margin-top: 8px; }
+.math-forecast select { min-width: 0; padding: 6px 7px; border: 1px solid var(--line); border-radius: 8px; background: var(--field); color: var(--ink); font: inherit; font-size: var(--vs-text-xs); }
+.math-forecast span { font-family: var(--vs-font-mono); font-size: 0.56rem; color: var(--muted); }
+.math-forecast .ui-progress { grid-column: 1 / -1; }
+.math-forecast b { grid-column: 1 / -1; font-family: var(--vs-font-mono); font-size: 0.6rem; text-align: right; white-space: nowrap; }
+.math-popover { display: grid; gap: 6px; max-width: 320px; }
+.math-popover b { font-size: var(--vs-text-sm); }
+.math-popover p { margin: 0; font-size: var(--vs-text-xs); line-height: 1.5; color: var(--muted); }
+@media (max-width: 640px) {
+  .math-grid { grid-template-columns: 1fr; }
+  .math-consensus > div { grid-template-columns: minmax(0, 1fr) auto; }
+  .math-consensus .ui-progress { grid-column: 1 / -1; }
+}
+.math-ratings { display: grid; gap: 5px; margin: 0; padding: 0; list-style: none; }
+.math-ratings li { display: grid; gap: 2px; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-raised); min-width: 0; }
+.math-ratings li > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.math-ratings li b { font-size: var(--vs-text-sm); }
+.math-ratings li span { font-family: var(--vs-font-mono); font-size: 0.56rem; color: var(--muted); font-variant-numeric: tabular-nums; }
