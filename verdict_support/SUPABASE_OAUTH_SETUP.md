@@ -19,6 +19,8 @@ Without Supabase configuration, the app uses its local email/password account se
 (`env(GOOGLE_CLIENT_ID)` and `env(GOOGLE_CLIENT_SECRET)`) - never literal values.
 The app returns from Google on `/auth/callback`, so that URL must be in the
 Supabase redirect allowlist (the config file lists the localhost variants).
+The Capacitor shell returns through `verdictsupport://auth/callback` instead;
+see `MOBILE.md`.
 
 With the credentials in the shell, one command either patches the hosted
 project through the Management API or prints the exact curl to run:

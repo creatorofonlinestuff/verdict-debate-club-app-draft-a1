@@ -13,10 +13,12 @@ import {
   type GoogleOAuthEnv,
 } from '../src/lib/auth/management';
 
-try {
-  process.loadEnvFile('.env');
-} catch {
-  // .env is optional; the shell may already carry everything.
+for (const file of ['.env', '.env.local']) {
+  try {
+    process.loadEnvFile(file);
+  } catch {
+    // Optional: the shell may already carry everything.
+  }
 }
 
 const env: GoogleOAuthEnv = {

@@ -3,6 +3,11 @@ import react from '@vitejs/plugin-react';
 
 export default defineConfig({
   plugins: [react()],
+  server: {
+    // `cap sync` copies the web build into the native shells; watching those
+    // copies would reload the dev server on every mobile sync.
+    watch: { ignored: ['**/android/**', '**/ios/**'] },
+  },
   build: {
     rollupOptions: {
       output: {

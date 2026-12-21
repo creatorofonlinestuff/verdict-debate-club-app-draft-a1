@@ -113,14 +113,15 @@ export type StartOAuthResult = { redirected: true } | { redirected: false; error
 
 /**
  * Starts a provider redirect only after the provider is known to be enabled
- * and its authorize URL answers with a redirect. `navigate`, `fetcher` and the
- * public `settings` coordinates are injectable for tests.
+ * and its authorize URL answers with a redirect. `navigate`, `fetcher`, the
+ * public `settings` coordinates and the final `redirectTo` are injectable for
+ * tests; the mobile shell overrides `redirectTo` with its custom URL scheme.
  */
 export async function startOAuthFlow(
   port: AuthPort,
   provider: OAuthProviderName,
   origin: string,
-  options: { navigate?: (url: string) => void; fetcher?: typeof fetch; settings?: { url: string; anonKey: string } } = {},
+  options: { navigate?: (url: string) => void; fetcher?: typeof fetch; settings?: { url: string; anonKey: string }; redirectTo?: string } = {},
 ): Promise<StartOAuthResult> {
   const navigate = options.navigate ?? ((url: string) => window.location.assign(url));
   const fetcher = options.fetcher ?? fetch;
@@ -133,8 +134,8 @@ export async function startOAuthFlow(
     }
   }
   const oauthOptions = provider === 'google'
-    ? googleOAuthOptions(origin)
-    : { redirectTo: oauthRedirectUrl(origin) };
+    ? { ...googleOAuthOptions(origin), ...(options.redirectTo ? { redirectTo: options.redirectTo } : {}) }
+    : { redirectTo: options.redirectTo ?? oauthRedirectUrl(origin) };
   let result: Awaited<ReturnType<AuthPort['signInWithOAuth']>>;
   try {
     result = await port.signInWithOAuth({

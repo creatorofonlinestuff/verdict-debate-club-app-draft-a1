@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
 import { estimateSkill } from './lib/adaptive';
 import { supabase, supabaseAnonKey, supabaseProjectUrl, type Motion, type Observation, type Profile, type Skill } from './lib/supabase';
@@ -20,7 +20,6 @@ import { FlowLab } from './components/FlowLab';
 import { TestLab } from './components/TestLab';
 import { GuestLinkModal, RestrictedAccess } from './components/GuestAccess';
 import { AdminDashboard } from './components/AdminDashboard';
-import { TournamentRoom } from './components/TournamentRoom';
 import { PrepRoomStudio } from './components/PrepRoomStudio';
 import { clearGuestCredentials, deviceFingerprint, readGuestCredentials, saveGuestCredentials } from './lib/guest';
 import { Alert, AlertDescription, AlertTitle } from './components/ui/alert';
@@ -64,6 +63,11 @@ type MentorFeedback = { id: string; student_id: string; debate_id: string | null
 const emptySkills: Skill[] = [];
 const defaultMotionPreferences: MotionPreferences = { categories: [], format: '', focusSkillIds: [], challenge: 'balanced', prepMinutes: 30 };
 const errorText = (error: unknown) => error instanceof Error ? error.message : 'Something went wrong. Please try again.';
+
+// The tournament room pulls in the ballot engine, rating models, the crypto
+// integrity panel and export writers; keep it out of the first paint.
+const TournamentRoom = lazy(() => import('./components/TournamentRoom').then(module => ({ default: module.TournamentRoom })));
+const tournamentFallback = <div className="empty-inline" role="status"><span>01</span><p>Loading the tournament room…</p></div>;
 const previewStudentProfile: Profile = { id: PREVIEW_STUDENT_ID, display_name: 'Riley Morgan', role: 'student' };
 const previewStudentUser = { id: PREVIEW_STUDENT_ID, email: 'riley.preview@example.test', user_metadata: {}, app_metadata: { provider: 'preview', providers: ['preview'] }, aud: 'authenticated', created_at: '2026-01-01T00:00:00.000Z' } as unknown as User;
 const previewMentorProfile: Profile = { id: 'verdict-preview-mentor', display_name: 'Jordan Ellis', role: 'mentor' };
@@ -322,6 +326,32 @@ export default function App() {
     writeChamberRole(sessionStorage, hydration.role);
   }, [session, profile, screen]);
 
+  // Capacitor shell only: the system browser returns through
+  // verdictsupport://auth/callback. The bridge is imported lazily so the web
+  // bundle stays free of @capacitor/*.
+  useEffect(() => {
+    const client = supabase;
+    if (!client) return;
+    let alive = true;
+    let remove: (() => void) | null = null;
+    void import('./lib/auth/mobile').then(async mobile => {
+      if (!alive || !mobile.nativePlatformHint(window)) return;
+      const bridge = await import('./lib/auth/native');
+      if (!alive) return;
+      const subscription = await bridge.onAppUrlOpen(url => {
+        void mobile.completeMobileCallback(client.auth, url).then(async outcome => {
+          if (!outcome.handled) return;
+          await bridge.closeAuthBrowser();
+          if (outcome.error) setMessage({ type: 'error', text: outcome.error });
+          if (outcome.session) setSession(outcome.session as Session);
+          if (outcome.recovery) setScreen('update-password');
+        });
+      });
+      remove = () => { void subscription.remove(); };
+    });
+    return () => { alive = false; remove?.(); };
+  }, []);
+
   useEffect(() => {
     if (!session?.user || profile?.role !== 'student' || !supabase) return;
     let alive = true;
@@ -570,7 +600,9 @@ export default function App() {
     setBusy(true);
     try {
       sessionStorage.setItem(OAUTH_ROLE_STORAGE_KEY, roleMode);
-      if (firebaseConfigured) {
+      const mobile = await import('./lib/auth/mobile');
+      const native = mobile.nativePlatformHint(window);
+      if (firebaseConfigured && !native) {
         // Firebase owns the popup; lib/auth bridges its credential into a
         // Supabase session (or falls back to Supabase OAuth redirect).
         const result = await bridgeFirebaseSocial(provider === 'google' ? 'google' : 'microsoft');
@@ -579,8 +611,14 @@ export default function App() {
       }
       // The authorize URL is probed before navigating, so a disabled provider
       // or a rejected redirect URL can never render Supabase's raw JSON page.
+      // On native the round-trip returns through the app's URL scheme instead
+      // of a web origin, and the system browser replaces the WebView.
       const result = await startOAuthFlow(supabase.auth, provider, window.location.origin, {
         settings: { url: supabaseProjectUrl, anonKey: supabaseAnonKey },
+        redirectTo: native ? mobile.MOBILE_CALLBACK_URL : undefined,
+        navigate: native
+          ? url => { void import('./lib/auth/native').then(bridge => bridge.openAuthBrowser(url)); }
+          : undefined,
       });
       if (!result.redirected) {
         sessionStorage.removeItem(OAUTH_ROLE_STORAGE_KEY);
@@ -1153,7 +1191,7 @@ function StudentWorkspace(props: {
           <article className="surface feedback-history"><div className="surface-heading"><div><p className="eyebrow">CRITERIA-BASED ASSESSMENT</p><h2>Mentor grades with evidence</h2></div></div>{loading ? <div className="loading-line" /> : grades.length ? <div className="grade-list">{grades.slice(0, 6).map(grade => <article key={grade.id}><span className="grade-score">{grade.score}<small>/5</small></span><div><b>{grade.criterion_title}</b><p>{grade.evidence}</p><small>{new Date(grade.created_at).toLocaleDateString()}</small></div></article>)}</div> : <div className="empty-inline"><p>When your mentor assesses a shared club criterion, you’ll see the score and the observation that explains it here.</p></div>}</article>
         </section>
         <div className="learning-footnote"><span>ⓘ</span><p>Skill estimates are developmental aids, not validated grades. Your current view is based on {observations.length} saved observation{observations.length === 1 ? '' : 's'} and is never compared with another student.</p></div>
-      </> : activeTab === 'development' ? <section className="development-view"><div className="development-intro"><span className="date-chip">HOW YOUR ESTIMATE WORKS</span><h2>Evidence builds the picture.</h2><p>Every observation stays visible. A developing estimate uses recency, confidence and source; it is never a fixed label.</p></div><div className="model-explainer"><div><span>01</span><h3>Keep each observation</h3><p>Your self-reflection and mentor observations remain distinct records.</p></div><div><span>02</span><h3>Give context a voice</h3><p>Recent observations count more. Mentor and structured observations have a little more influence than self-ratings.</p></div><div><span>03</span><h3>Stay cautious with little evidence</h3><p>With few observations, estimates move gently toward the middle and show a limited-evidence label.</p></div></div><div className="model-disclaimer">How to read this estimate · Its weighting helps organise reflection, but it is not a validated assessment. Use the visible evidence and discuss it with your mentor.</div><div className="surface development-table"><div className="surface-heading"><div><p className="eyebrow">10 DEBATE SKILLS</p><h2>Your evidence by skill</h2></div><button className="button primary" onClick={onAssess}>＋ Add observation</button></div>{loading ? <div className="skeleton-list"><i /><i /><i /></div> : estimates.length ? <div className="skill-list expanded">{estimates.map(({ skill, estimate }) => <SkillRow key={skill.id} skill={skill} estimate={estimate} expanded />)}</div> : <EmptySkills onAdd={onAssess} />}</div></section> : activeTab === 'motions' ? <MotionLibrary motions={motions} skills={skills} recommendation={motionRecommendation} loading={loading} preferences={motionPreferences} onPreferencesChange={onMotionPreferencesChange} onSelect={onAddDebate} accessToken={accessToken} goals={goals} debates={debates} /> : activeTab === 'paper' ? <PaperBuilder skills={skills} accessToken={accessToken} preview={preview} /> : activeTab === 'boards' ? <BoardStudio preview={preview} /> : activeTab === 'flow' ? <FlowLab learnerId={profile.id} accessToken={accessToken} /> : activeTab === 'tournament' ? <TournamentRoom /> : activeTab === 'prep' ? <PrepRoomStudio /> : activeTab === 'tests' ? <TestLab preview={preview} /> : activeTab === 'admin' ? <AdminDashboard /> : activeTab === 'coach' ? <CoachWorkspace displayName={firstName} motions={motions} skills={skills} goals={goals} debates={debates} reflections={reflections} observations={observations} preferences={motionPreferences} recommendation={motionRecommendation} accessToken={accessToken} coachPersonaId={coachPersonaId} onPersonaChange={onPersonaChange} onFormatPreferenceChange={onFormatPreferenceChange} formatPreference={formatPreference} /> : activeTab === 'portfolio' ? <PortfolioView displayName={profile.display_name ?? firstName} userId={profile.id} createdAt={new Date().toISOString()} debates={debates} reflections={reflections} goals={goals} observations={observations} skills={skills} /> : activeTab === 'vault' ? <StudyVault displayName={profile.display_name ?? firstName} studentId={profile.id} notes={vaultNotes} onNotesChange={onVaultNotesChange} /> : <GoalList goals={goals} skills={skills} loading={loading} onAdd={onAddGoal} onComplete={onCompleteGoal} />}
+      </> : activeTab === 'development' ? <section className="development-view"><div className="development-intro"><span className="date-chip">HOW YOUR ESTIMATE WORKS</span><h2>Evidence builds the picture.</h2><p>Every observation stays visible. A developing estimate uses recency, confidence and source; it is never a fixed label.</p></div><div className="model-explainer"><div><span>01</span><h3>Keep each observation</h3><p>Your self-reflection and mentor observations remain distinct records.</p></div><div><span>02</span><h3>Give context a voice</h3><p>Recent observations count more. Mentor and structured observations have a little more influence than self-ratings.</p></div><div><span>03</span><h3>Stay cautious with little evidence</h3><p>With few observations, estimates move gently toward the middle and show a limited-evidence label.</p></div></div><div className="model-disclaimer">How to read this estimate · Its weighting helps organise reflection, but it is not a validated assessment. Use the visible evidence and discuss it with your mentor.</div><div className="surface development-table"><div className="surface-heading"><div><p className="eyebrow">10 DEBATE SKILLS</p><h2>Your evidence by skill</h2></div><button className="button primary" onClick={onAssess}>＋ Add observation</button></div>{loading ? <div className="skeleton-list"><i /><i /><i /></div> : estimates.length ? <div className="skill-list expanded">{estimates.map(({ skill, estimate }) => <SkillRow key={skill.id} skill={skill} estimate={estimate} expanded />)}</div> : <EmptySkills onAdd={onAssess} />}</div></section> : activeTab === 'motions' ? <MotionLibrary motions={motions} skills={skills} recommendation={motionRecommendation} loading={loading} preferences={motionPreferences} onPreferencesChange={onMotionPreferencesChange} onSelect={onAddDebate} accessToken={accessToken} goals={goals} debates={debates} /> : activeTab === 'paper' ? <PaperBuilder skills={skills} accessToken={accessToken} preview={preview} /> : activeTab === 'boards' ? <BoardStudio preview={preview} /> : activeTab === 'flow' ? <FlowLab learnerId={profile.id} accessToken={accessToken} /> : activeTab === 'tournament' ? <Suspense fallback={tournamentFallback}><TournamentRoom /></Suspense> : activeTab === 'prep' ? <PrepRoomStudio /> : activeTab === 'tests' ? <TestLab preview={preview} /> : activeTab === 'admin' ? <AdminDashboard /> : activeTab === 'coach' ? <CoachWorkspace displayName={firstName} motions={motions} skills={skills} goals={goals} debates={debates} reflections={reflections} observations={observations} preferences={motionPreferences} recommendation={motionRecommendation} accessToken={accessToken} coachPersonaId={coachPersonaId} onPersonaChange={onPersonaChange} onFormatPreferenceChange={onFormatPreferenceChange} formatPreference={formatPreference} /> : activeTab === 'portfolio' ? <PortfolioView displayName={profile.display_name ?? firstName} userId={profile.id} createdAt={new Date().toISOString()} debates={debates} reflections={reflections} goals={goals} observations={observations} skills={skills} /> : activeTab === 'vault' ? <StudyVault displayName={profile.display_name ?? firstName} studentId={profile.id} notes={vaultNotes} onNotesChange={onVaultNotesChange} /> : <GoalList goals={goals} skills={skills} loading={loading} onAdd={onAddGoal} onComplete={onCompleteGoal} />}
       <footer className="workspace-footer"><span>VERDICT SUPPORT · PERSONAL DEVELOPMENT, NOT PUBLIC COMPARISON</span><span>Need help? Talk to your mentor.</span></footer>
     </main>{children}
   </div>;

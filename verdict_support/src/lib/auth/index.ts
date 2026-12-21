@@ -18,8 +18,19 @@ import { supabase, type Profile } from '../supabase';
 import { firebaseConfigured, signInWithFirebaseSocial as signInWithFirebaseProvider, signOutFirebase, type FirebaseSocialProvider } from '../firebase';
 import { authRedirectUrl, normalizeEmail, sanitizeDisplayName } from './policy';
 import { googleOAuthOptions, oauthRedirectUrl } from './oauth';
+import { MOBILE_CALLBACK_URL, nativePlatformHint } from './mobile';
 
 export { firebaseConfigured };
+
+/**
+ * Where email links (confirmation, magic link, recovery) return. The native
+ * shell uses its custom scheme so the link reopens the app; the web uses the
+ * allow-listed origin root.
+ */
+function emailRedirectTarget(): string {
+  if (nativePlatformHint(globalThis)) return MOBILE_CALLBACK_URL;
+  return authRedirectUrl(window.location.origin);
+}
 
 function requireSupabase() {
   if (!supabase) {
@@ -49,7 +60,7 @@ export async function signUpWithEmail(input: {
       data: { display_name: displayName, full_name: displayName },
       // Lands the user back on this origin after confirmation; the URL must
       // be allow-listed in Supabase Auth -> URL Configuration.
-      emailRedirectTo: authRedirectUrl(window.location.origin),
+      emailRedirectTo: emailRedirectTarget(),
     },
   });
   if (error) throw error;
@@ -79,7 +90,7 @@ export async function resendConfirmationEmail(email: string): Promise<void> {
   const { error } = await client.auth.resend({
     type: 'signup',
     email: normalizeEmail(email),
-    options: { emailRedirectTo: authRedirectUrl(window.location.origin) },
+    options: { emailRedirectTo: emailRedirectTarget() },
   });
   if (error) throw error;
 }
@@ -94,7 +105,7 @@ export async function sendSignInLink(email: string): Promise<void> {
     email: normalizeEmail(email),
     options: {
       shouldCreateUser: false,
-      emailRedirectTo: authRedirectUrl(window.location.origin),
+      emailRedirectTo: emailRedirectTarget(),
     },
   });
   if (error) throw error;
@@ -103,7 +114,7 @@ export async function sendSignInLink(email: string): Promise<void> {
 export async function requestPasswordReset(email: string): Promise<void> {
   const client = requireSupabase();
   const { error } = await client.auth.resetPasswordForEmail(normalizeEmail(email), {
-    redirectTo: authRedirectUrl(window.location.origin),
+    redirectTo: emailRedirectTarget(),
   });
   if (error) throw error;
 }

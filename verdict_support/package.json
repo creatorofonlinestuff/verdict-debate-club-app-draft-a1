@@ -14,9 +14,15 @@
     "typecheck:api": "tsc --noEmit --strict --target es2022 --module esnext --moduleResolution bundler --lib es2022,dom --skipLibCheck --types node api/_lib/core.ts api/_lib/supabase.ts api/_lib/engines.ts api/_lib/ai.ts api/_lib/grading.ts api/_lib/routes.ts \"api/index.ts\"",
     "preview": "node server.mjs",
     "test": "tsx --test tests/*.test.ts",
-    "oauth:google": "tsx scripts/enable-google-oauth.ts"
+    "oauth:google": "tsx scripts/enable-google-oauth.ts",
+    "mobile:sync": "npm run build && cap sync",
+    "mobile:android": "npm run build && cap sync android && cap open android",
+    "mobile:ios": "npm run build && cap sync ios && cap open ios"
   },
   "dependencies": {
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/browser": "^9.0.2",
+    "@capacitor/core": "^9.2.0",
     "@noble/ciphers": "^2.5.0",
     "@noble/curves": "^2.5.1",
     "@noble/hashes": "^2.5.1",
@@ -37,6 +43,9 @@
     "react-dom": "^19.3.0"
   },
   "devDependencies": {
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/cli": "^9.2.0",
+    "@capacitor/ios": "^9.2.0",
     "@types/react": "^19.2.2",
     "@types/react-dom": "^19.2.2",
     "@vitejs/plugin-react": "^5.0.4",
