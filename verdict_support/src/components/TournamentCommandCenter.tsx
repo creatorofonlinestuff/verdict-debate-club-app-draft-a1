@@ -5,6 +5,9 @@ import { fitBtlSideBias } from '../lib/models/btl';
 import { estimateFacets } from '../lib/models/mfrm';
 import { optimalPairings, assignSides } from '../lib/models/pairing';
 import { swissPair } from '../lib/math/swissPairing';
+import { fitMfrm } from '../lib/math/mfrm';
+import { schulzeRank } from '../lib/math/socialChoice';
+import { buildFairnessReceipt } from '../lib/math/fairnessReceipt';
 import { conservativeRating, newSkillRating, updateMultiTeamRatings, type SkillRating } from '../lib/models/ratings';
 import { newGlickoRating, glickoUpdate, powerPair, speakerPointDistribution, type GlickoRating, type TeamStanding, type TournamentBallot } from '../lib/tournament';
 import { CalcPopover } from './CalcPopover';
@@ -126,6 +129,35 @@ export function TournamentCommandCenter({ teams, standings, ballots }: {
 
   const boardTeams = standings?.map(row => row.name) ?? teams.map(team => team.name);
 
+  const fairnessCalibration = useMemo(() => {
+    const responses = ballots.flatMap(ballot => {
+      const ranks = (ballot.ranks ?? []).filter(Boolean);
+      return ranks.flatMap((team, index) => {
+        const score = Number(ballot.speakerPoints?.[team]);
+        if (!Number.isFinite(score)) return [];
+        return [{ speaker: team, judge: ballot.judge ?? 'Panel', criterion: 'speaker', side: index === 0 ? 'prop' as const : 'opp' as const, score }];
+      });
+    });
+    return responses.length >= 3 ? fitMfrm(responses) : null;
+  }, [ballots]);
+
+  const election = useMemo(() => schulzeRank(
+    ballots.map(ballot => (ballot.ranks ?? []).filter(Boolean)),
+    boardTeams,
+  ), [ballots, boardTeams]);
+
+  const fairnessReceipt = useMemo(() => {
+    const first = election.ranking[0];
+    const seat = first ? boardTeams.indexOf(first) : -1;
+    const severity = fairnessCalibration?.judges[0]?.measure ?? 0;
+    return buildFairnessReceipt({
+      criteria: seat >= 0 ? [{ id: first ?? 'speaker', raw: Math.max(0, 100 - seat * 10), weight: 1, maxScore: 100 }] : [],
+      judgeSeverity: severity,
+      winProbability: first && election.candidates.length > 1 ? 1 - (election.ranking.indexOf(first) / election.candidates.length) : 0.5,
+      outcome: first ? 1 : 0,
+    });
+  }, [election, fairnessCalibration, boardTeams]);
+
   const leaderboard = boardTeams.map(name => {
     const rating = glicko[name] ?? newGlickoRating();
     const skillRating = skill[name] ?? newSkillRating();
@@ -233,6 +265,32 @@ export function TournamentCommandCenter({ teams, standings, ballots }: {
               <TableBody>{Object.entries(mfrm.judgeSeverity).slice(0, 8).map(([judge, severity]) => <TableRow key={judge}><TableCell>{judge}</TableCell><TableCell className="numeric">{severity > 0 ? '+' : ''}{severity}</TableCell><TableCell><Badge tone="muted">{mfrm.fit[judge]?.interpretation ?? 'consistent'}</Badge></TableCell></TableRow>)}</TableBody>
             </Table>
             <CalcPopover formula="P(prop wins) = sigmoid(γ + θ_prop − θ_opp) · severity = mean(score − ability)" title="How the tab is calculated">Glicko-2 updates each team after every ranked ballot. The Bradley-Terry-Luce fit estimates a proposition side bias γ; MFRM separates judge severity from speaker ability so awards are not skewed by an easy panel.</CalcPopover>
+
+            <h4>Fairness calibration <Badge tone="muted">MFRM</Badge></h4>
+            {fairnessCalibration ? <Table aria-label="Judge severity calibration">
+              <TableHeader><TableRow><TableHead>Judge</TableHead><TableHead className="numeric">Severity</TableHead><TableHead>95% CI</TableHead><TableHead className="numeric">n</TableHead></TableRow></TableHeader>
+              <TableBody>{fairnessCalibration.judges.map(judge => <TableRow key={judge.id}>
+                <TableCell>{judge.id}</TableCell>
+                <TableCell className="numeric">{judge.measure > 0 ? '+' : ''}{judge.measure}</TableCell>
+                <TableCell>{judge.ci95[0]} … {judge.ci95[1]}</TableCell>
+                <TableCell className="numeric">{judge.responses}</TableCell>
+              </TableRow>)}</TableBody>
+            </Table> : <p className="command-empty">Add speaker points to at least three ranked entries to estimate judge severity.</p>}
+            <p className="command-empty">Positive severity = a harsher judge. The calibrated score adds it back, so a harsh panel never lowers a student’s fair score.</p>
+
+            <h4>Schulze beatpath ranking</h4>
+            {election.candidates.length ? <Table aria-label="Schulze beatpath ranking">
+              <TableHeader><TableRow><TableHead>#</TableHead><TableHead>Candidate</TableHead><TableHead className="numeric">Beatpath wins</TableHead></TableRow></TableHeader>
+              <TableBody>{election.ranking.map((name, index) => <TableRow key={name}>
+                <TableCell className="numeric">{index + 1}</TableCell>
+                <TableCell>{name}{election.condorcetWinner === name && <> <Badge tone="success">Condorcet</Badge></>}</TableCell>
+                <TableCell className="numeric">{election.wins[name] ?? 0}</TableCell>
+              </TableRow>)}</TableBody>
+            </Table> : <p className="command-empty">Paste ranked ballots to compute the beatpath table.</p>}
+            {election.tied.length > 0 && <p className="command-empty">True ties: {election.tied.map(([first, second]) => `${first} = ${second}`).join(', ')}</p>}
+
+            <h4>Fairness receipt <Badge tone={fairnessReceipt.coi.clean ? 'success' : 'danger'}>{fairnessReceipt.coi.clean ? 'COI clean' : 'Review'}</Badge></h4>
+            {fairnessReceipt.narrative.map(line => <p key={line} className="command-empty">{line}</p>)}
           </section>
         </div>
       </TabsContent>

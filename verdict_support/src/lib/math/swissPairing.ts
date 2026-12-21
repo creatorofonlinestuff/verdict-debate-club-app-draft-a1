@@ -34,6 +34,8 @@ export type SwissPair = { prop: string; opp: string; cost: number };
 export type SwissPairingResult = {
   pairs: SwissPair[];
   bye: string | null;
+  /** Entrants left out only when a conflict-free perfect pairing is impossible. */
+  unpaired: string[];
   totalCost: number;
   /** True only when the exact solver proved the minimum. */
   optimal: boolean;
@@ -56,6 +58,8 @@ export type SwissOptions = {
   maxSearchNodes?: number;
   /** Treat repeat matchups as forbidden while a repeat-free pairing exists. */
   avoidRematches?: boolean;
+  /** Hard conflict-of-interest edges (friends, teammates, same-club cliques). */
+  conflicts?: [string, string][];
 };
 
 const DEFAULTS: Required<SwissOptions> = {
@@ -66,6 +70,7 @@ const DEFAULTS: Required<SwissOptions> = {
   exactLimit: 20,
   maxSearchNodes: 2_000_000,
   avoidRematches: true,
+  conflicts: [],
 };
 
 const round = (value: number, places = 6): number => Math.round(value * 10 ** places) / 10 ** places;
@@ -400,18 +405,26 @@ export function swissPair(entrants: SwissEntrant[], options: SwissOptions = {}):
     seen.add(id);
     return true;
   }).map(entrant => ({ ...entrant, id: String(entrant.id).trim() }));
-  if (field.length < 2) return { pairs: [], bye: field[0]?.id ?? null, totalCost: 0, optimal: true, method: 'exact', warnings: [] };
+  if (field.length < 2) return { pairs: [], bye: field[0]?.id ?? null, unpaired: [], totalCost: 0, optimal: true, method: 'exact', warnings: [] };
 
   const warnings: string[] = [];
   const hasOdd = field.length % 2 === 1;
   const nodes: (SwissEntrant | null)[] = hasOdd ? [...field, null] : [...field];
   const size = nodes.length;
+  const conflictKeys = new Set((Array.isArray(config.conflicts) ? config.conflicts : [])
+    .map(([first, second]) => [String(first), String(second)].sort().join('~')));
+  const isConflict = (first: number, second: number): boolean => {
+    const a = nodes[first];
+    const b = nodes[second];
+    return Boolean(a && b && conflictKeys.has([a.id, b.id].sort().join('~')));
+  };
 
   const buildCost = (hard: boolean) => (first: number, second: number): number => {
     const a = nodes[first];
     const b = nodes[second];
     if (!a && !b) return Infinity;
     if (!a || !b) return byeCost((a ?? b) as SwissEntrant, config);
+    if (isConflict(first, second)) return Infinity;
     return pairCost(a, b, config, hard);
   };
 
@@ -421,9 +434,11 @@ export function swissPair(entrants: SwissEntrant[], options: SwissOptions = {}):
       const exact = exactPerfectMatching(size, cost, config.maxSearchNodes);
       if (exact) return { pairs: exact.pairs, total: exact.total, optimal: true, method: 'exact' };
     }
-    const hardRematch = (first: number, second: number) => hard && Boolean(nodes[first] && nodes[second]) && (
-      metBefore(nodes[first] as SwissEntrant, nodes[second] as SwissEntrant) ||
-      metBefore(nodes[second] as SwissEntrant, nodes[first] as SwissEntrant)
+    const hardRematch = (first: number, second: number) => Boolean(nodes[first] && nodes[second]) && (
+      isConflict(first, second) || (hard && (
+        metBefore(nodes[first] as SwissEntrant, nodes[second] as SwissEntrant) ||
+        metBefore(nodes[second] as SwissEntrant, nodes[first] as SwissEntrant)
+      ))
     );
     const weighted = weightedMatching(size, cost, hardRematch);
     if (weighted.match.some(partner => partner === -1)) return null;
@@ -443,10 +458,35 @@ export function swissPair(entrants: SwissEntrant[], options: SwissOptions = {}):
     }
   }
   if (!solved) solved = attempt(false);
+  let unpaired: string[] = [];
   if (!solved) {
-    // Complete graph with a dummy vertex always has some perfect matching;
-    // this only happens for degenerate input.
-    return { pairs: [], bye: null, totalCost: 0, optimal: false, method: 'greedy', warnings: ['No legal pairing could be built for this field.'] };
+    // No conflict-free perfect pairing exists. Keep the COI constraints hard:
+    // take a maximum-cardinality conflict-free matching and report who sits out
+    // rather than silently pairing a judge's friend with their friend.
+    const adjacency = Array.from({ length: size }, () => [] as number[]);
+    for (let first = 0; first < size; first += 1) {
+      for (let second = first + 1; second < size; second += 1) {
+        const a = nodes[first];
+        const b = nodes[second];
+        if (!isConflict(first, second) && (a || b)) {
+          adjacency[first].push(second);
+          adjacency[second].push(first);
+        }
+      }
+    }
+    const match = blossomComplete(size, adjacency);
+    const cost = buildCost(false);
+    let total = 0;
+    const pairsFromFallback: [number, number][] = [];
+    for (let vertex = 0; vertex < size; vertex += 1) {
+      if (match[vertex] > vertex) {
+        pairsFromFallback.push([vertex, match[vertex]]);
+        total += cost(vertex, match[vertex]);
+      }
+    }
+    unpaired = nodes.map((node, index) => node && match[index] === -1 ? node.id : '').filter(Boolean);
+    warnings.push('No conflict-free perfect pairing exists for this field; some entrants could not be paired without a COI violation.');
+    solved = { pairs: pairsFromFallback, total: round(total, 6), optimal: false, method: 'greedy' };
   }
 
   const pairs: SwissPair[] = [];
@@ -471,6 +511,7 @@ export function swissPair(entrants: SwissEntrant[], options: SwissOptions = {}):
   return {
     pairs,
     bye,
+    unpaired,
     totalCost: solved.total,
     optimal: solved.optimal,
     method: solved.method,

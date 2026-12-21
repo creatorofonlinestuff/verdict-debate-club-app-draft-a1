@@ -160,8 +160,29 @@ test('pair cost is symmetric and hard rematches are infinite', () => {
   assert.ok(Number.isFinite(pairCost(a, b, {}, false)));
 });
 
+test('conflict-of-interest edges are never paired', () => {
+  const field = ['a', 'b', 'c', 'd'].map(id => ({ id, points: 1 }));
+  const result = swissPair(field, { conflicts: [['a', 'b'], ['c', 'd']] });
+  const keys = result.pairs.map(pair => [pair.prop, pair.opp].sort().join('~'));
+  assert.equal(keys.includes('a~b'), false);
+  assert.equal(keys.includes('c~d'), false);
+  assert.equal(result.pairs.length, 2);
+  assert.deepEqual(result.unpaired, []);
+});
+
+test('an impossible COI field reports unpaired entrants instead of violating the constraint', () => {
+  const field = ['a', 'b', 'c', 'd'].map(id => ({ id }));
+  const result = swissPair(field, { conflicts: [['a', 'b'], ['a', 'c'], ['a', 'd']] });
+  for (const pair of result.pairs) {
+    const key = [pair.prop, pair.opp].sort().join('~');
+    assert.ok(!['a~b', 'a~c', 'a~d'].includes(key), `COI violated: ${key}`);
+  }
+  assert.ok(result.unpaired.length >= 1);
+  assert.ok(result.warnings.some(warning => /conflict-free/i.test(warning)));
+});
+
 test('degenerate fields stay calm', () => {
-  assert.deepEqual(swissPair([]), { pairs: [], bye: null, totalCost: 0, optimal: true, method: 'exact', warnings: [] });
+  assert.deepEqual(swissPair([]), { pairs: [], bye: null, unpaired: [], totalCost: 0, optimal: true, method: 'exact', warnings: [] });
   const solo = swissPair([{ id: 'solo', points: 1 }]);
   assert.equal(solo.bye, 'solo');
   assert.deepEqual(solo.pairs, []);
