@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { StyleSheet, Switch, Text, View } from 'react-native';
+import { useKeepAwake } from 'expo-keep-awake';
 import { Badge, Bar, Button, Card, Chip, Screen, styles as ui } from '../components/ui';
 import {
   BELL_LABELS, addTime, createTimer, currentSegment, formatClock, nextSegment,
@@ -7,6 +8,8 @@ import {
 } from '../lib/timer';
 import { DEFAULT_FORMAT, TIMER_FORMATS } from '../lib/formats';
 import { ringBell } from '../lib/haptics';
+import { playBell } from '../lib/chime';
+import { anchorClock, correctedNow, driftMs, monoNow, type ClockAnchor } from '../lib/monotonic';
 import { loadJson, saveJson } from '../lib/storage';
 import { theme } from '../theme';
 
@@ -21,12 +24,17 @@ const PHASE_LABEL: Record<string, string> = {
 };
 
 export function TimerScreen() {
+  // The screen stays awake for the whole speech; Android gets this through the
+  // FLAG_KEEP_SCREEN_ON of expo-keep-awake under the WAKE_LOCK permission.
+  useKeepAwake();
   const [formatId, setFormatId] = useState(DEFAULT_FORMAT.id);
   const format = TIMER_FORMATS.find(row => row.id === formatId) ?? DEFAULT_FORMAT;
   const [timer, setTimer] = useState<TimerState>(() => createTimer(DEFAULT_FORMAT.segments));
   const [haptics, setHaptics] = useState(true);
   const timerRef = useRef(timer);
   timerRef.current = timer;
+  // Monotonic anchor: wall-clock jumps are reported as drift, never applied.
+  const anchorRef = useRef<ClockAnchor | null>(null);
 
   useEffect(() => {
     void loadJson<TimerState | null>(STORAGE_KEY, null).then(saved => {
@@ -41,23 +49,36 @@ export function TimerScreen() {
 
   useEffect(() => {
     const id = setInterval(() => {
-      const { state, bells } = tick(timerRef.current, Date.now());
+      const nowMs = anchorRef.current ? correctedNow(anchorRef.current) : Date.now();
+      const { state, bells } = tick(timerRef.current, nowMs);
       if (state !== timerRef.current) {
         timerRef.current = state;
         setTimer(state);
       }
-      if (haptics && bells.length) for (const bell of bells) void ringBell(bell);
+      if (bells.length) {
+        for (const bell of bells) {
+          if (haptics) void ringBell(bell);
+          void playBell(bell);
+        }
+      }
     }, 250);
     return () => clearInterval(id);
   }, [haptics]);
 
   const commit = (next: TimerState): void => {
+    if (next.running && !timerRef.current.running) {
+      anchorRef.current = anchorClock(next.endsAt ?? Date.now(), Date.now(), monoNow());
+    } else if (!next.running) {
+      anchorRef.current = null;
+    }
     timerRef.current = next;
     setTimer(next);
     void saveJson(STORAGE_KEY, next);
   };
 
-  const view = snapshot(timer, Date.now());
+  const now = anchorRef.current ? correctedNow(anchorRef.current) : Date.now();
+  const drift = anchorRef.current ? driftMs(anchorRef.current) : 0;
+  const view = snapshot(timer, now);
   const segment = currentSegment(timer);
   const clock = formatClock(view.remainingSeconds, view.overrunSeconds);
 
@@ -87,6 +108,7 @@ export function TimerScreen() {
         <Badge label={view.poiWindow === 'open' ? 'POIs open' : view.poiWindow === 'none' ? 'No POIs' : 'POIs closed'} tone={view.poiWindow === 'open' ? 'success' : 'muted'} />
         <Badge label={timer.running ? 'running' : 'paused'} tone={timer.running ? 'navy' : 'muted'} />
         {segment.protectedTimeSeconds > 0 && <Badge label={`${segment.protectedTimeSeconds}s protected`} tone="warning" />}
+        {Math.abs(drift) > 1000 && <Badge label={`wall-clock drift ${Math.round(drift / 1000)}s ignored`} tone="warning" />}
       </View>
 
       <View style={styles.controls}>
@@ -105,7 +127,7 @@ export function TimerScreen() {
         <Text style={ui.rowLabel}>Haptic bell patterns</Text>
         <Switch value={haptics} onValueChange={setHaptics} accessibilityLabel="Haptic bell cues" trackColor={{ true: theme.colors.brand, false: theme.colors.line }} />
       </View>
-      <Text style={ui.rowLabel}>Protected time end, one minute, time, grace and the POI window each have a distinct pattern.</Text>
+      <Text style={ui.rowLabel}>1:00 POIs open · 6:00 POIs close · 7:00 time · 7:15 grace. Each threshold has a distinct Android vibration pattern and an audio chime; the screen is kept awake while the timer is open.</Text>
       <View style={styles.bellLog}>
         {timer.bells.length === 0
           ? <Text style={ui.rowLabel}>No bells yet this round.</Text>

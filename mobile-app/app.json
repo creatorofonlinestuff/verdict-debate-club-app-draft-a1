@@ -1,11 +1,11 @@
 {
   "expo": {
-    "name": "Verdict Mobile",
+    "name": "Verdict Debate Club",
     "slug": "verdict-mobile",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "scheme": "verdictsupport",
+    "scheme": ["verdictsupport", "verdict"],
     "userInterfaceStyle": "light",
     "newArchEnabled": true,
     "ios": {
@@ -13,18 +13,67 @@
       "bundleIdentifier": "app.verdict.support"
     },
     "android": {
-      "package": "app.verdict.support",
+      "package": "com.verdict.debateclub",
+      "versionCode": 1,
       "adaptiveIcon": {
         "backgroundColor": "#E6F4FE",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
+      "permissions": [
+        "CAMERA",
+        "VIBRATE",
+        "WAKE_LOCK",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+        "POST_NOTIFICATIONS"
+      ],
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": false,
+          "data": [{ "scheme": "verdict", "host": "room", "pathPrefix": "/" }],
+          "category": ["BROWSABLE", "DEFAULT"]
+        },
+        {
+          "action": "VIEW",
+          "autoVerify": false,
+          "data": [{ "scheme": "verdictsupport", "host": "arena", "pathPrefix": "/" }],
+          "category": ["BROWSABLE", "DEFAULT"]
+        }
+      ],
       "predictiveBackGestureEnabled": false
     },
     "web": {
       "bundler": "metro",
       "favicon": "./assets/favicon.png"
-    }
+    },
+    "plugins": [
+      [
+        "expo-audio",
+        {
+          "microphonePermission": false,
+          "recordAudioAndroid": false
+        }
+      ],
+      "expo-sqlite",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#F7F7F2",
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 180,
+          "resizeMode": "contain"
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Verdict scans tournament QR codes to join a room and hydrate the bracket offline.",
+          "recordAudioAndroid": false
+        }
+      ]
+    ]
   }
 }

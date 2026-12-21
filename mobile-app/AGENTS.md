@@ -30,21 +30,37 @@ npm test                    # tsx --test tests/*.test.ts
 npm run typecheck           # tsc --noEmit
 npm run export:web          # expo export --platform web
 npm run export              # expo export (web + iOS + Android bundles)
+npx expo export --platform android          # Android JS bundle (verified in CI)
+npx expo prebuild --platform android        # regenerate the gitignored android/ Gradle project
 ```
 
 Run typecheck, tests and an export before declaring a task done. The export
-needs no Xcode or Android SDK.
+needs no Xcode or Android SDK; a real APK/AAB needs either the Android SDK + JDK
+(`cd android && ./gradlew assembleRelease`) or EAS (`eas build -p android --profile preview`).
+
+## Android app
+
+- Package `com.verdict.debateclub`; deep links `verdict://room/*` and
+  `verdictsupport://arena/*`; permissions CAMERA, VIBRATE, WAKE_LOCK,
+  FOREGROUND_SERVICE(_MEDIA_PLAYBACK), POST_NOTIFICATIONS.
+- `eas.json` holds the development / preview (APK) / production (AAB) profiles.
+- The Expo config plugin list in `app.json` is the native source of truth:
+  `android/` is generated (gitignored) by `expo prebuild`, never hand-edited.
 
 ## Layout
 
-- `App.tsx` - state-based tab shell (Join / Timer / Ballot / Adjudicate /
-  Fairness) and persisted room state.
-- `src/screens/` - one screen per tab.
-- `src/lib/` - pure logic: `timer.ts` (wall-clock state machine), `formats.ts`,
-  `storage.ts` (AsyncStorage + outbox), `haptics.ts`, `room.ts` (QR/code join),
-  `ballot.ts`, `demo.ts`.
-- `src/components/` - native primitives (`ui.tsx`) and `QrGrid.tsx`.
-- `tests/` - parity, timer and ballot invariants.
+- `App.tsx` - state-based tab shell (Join / Timer / Ballot / Adjudicate / Swiss /
+  MFRM / Clash / Fairness) and persisted room state.
+- `src/screens/` - one screen per tab; `SwissScreen` simulates live rounds,
+  `MfrmScreen` shows infit/outfit flags, `ClashScreen` the DF-QuAD clash map.
+- `src/lib/` - pure logic: `timer.ts` (wall-clock state machine),
+  `monotonic.ts` (drift-free anchor), `outbox.ts` (idempotent submission
+  queue), `qr.ts` (room-card QR payloads), `chime.ts` (bell cues, lazy audio),
+  `sqliteStore.ts` (SQLite with an AsyncStorage fallback), `storage.ts`,
+  `haptics.ts`, `room.ts`, `ballot.ts`, `demo.ts`.
+- `src/components/` - native primitives (`ui.tsx`), `QrGrid.tsx` and
+  `QrScanner.tsx` (expo-camera).
+- `tests/` - parity, timer, monotonic-drift, outbox-idempotency, QR and chime invariants.
 
 ## Rules
 
