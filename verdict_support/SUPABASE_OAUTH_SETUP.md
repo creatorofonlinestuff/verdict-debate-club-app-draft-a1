@@ -17,7 +17,22 @@ Without Supabase configuration, the app uses its local email/password account se
 
 `supabase/config.toml` keeps the provider credentials as environment references
 (`env(GOOGLE_CLIENT_ID)` and `env(GOOGLE_CLIENT_SECRET)`) - never literal values.
-With both variables set in the shell:
+The app returns from Google on `/auth/callback`, so that URL must be in the
+Supabase redirect allowlist (the config file lists the localhost variants).
+
+With the credentials in the shell, one command either patches the hosted
+project through the Management API or prints the exact curl to run:
+
+```powershell
+$env:SUPABASE_PROJECT_REF = 'lxrrvbdrhpfikbhmickj'   # or leave VITE_SUPABASE_URL set
+npm run oauth:google
+```
+
+When `SUPABASE_ACCESS_TOKEN`, `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`
+are all present the script sends
+`PATCH https://api.supabase.com/v1/projects/<ref>/config/auth` with
+`external_google_enabled: true`. Otherwise it prints a one-line curl (with
+shell variable references only) and the CLI alternative:
 
 ```powershell
 npx supabase login                       # or set SUPABASE_ACCESS_TOKEN
@@ -26,7 +41,8 @@ npx supabase config validate
 npx supabase config push
 ```
 
-The project ref above is the one in `.env` and in the existing auth docs. The
-CLI needs an authenticated Supabase account for the link/push steps; the app
-itself degrades to email, magic link or the offline demo when a provider is not
-enabled.
+The CLI needs an authenticated Supabase account for the link/push steps; the
+app itself degrades to email, magic link or the offline demo when a provider
+is not enabled. The client also probes the authorize URL before navigating, so
+a disabled provider shows the in-app fallback Alert instead of Supabase's raw
+JSON error page.

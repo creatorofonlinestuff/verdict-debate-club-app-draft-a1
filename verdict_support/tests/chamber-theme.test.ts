@@ -44,9 +44,13 @@ test('wipe origins fall back calmly when values are missing', () => {
   assert.deepEqual(normalizeWipeOrigin('no', {}), { x: 50, y: 38 });
 });
 
-test('pointer coordinates become a viewport-relative origin', () => {
+test('pointer coordinates become a panel-relative origin', () => {
   assert.deepEqual(wipeOriginFromPoint({ x: 360, y: 180 }, { width: 1440, height: 900 }), { x: 25, y: 20 });
   assert.deepEqual(wipeOriginFromPoint({ x: -10, y: 2000 }, { width: 390, height: 844 }), { x: 0, y: 100 });
+  // The editorial panel starts at the viewport origin but is narrower than it:
+  // a click on the sign-in card still lands inside the panel's coordinate space.
+  assert.deepEqual(wipeOriginFromPoint({ x: 600, y: 450 }, { width: 720, height: 900, left: 0, top: 0 }), { x: 83.33, y: 50 });
+  assert.deepEqual(wipeOriginFromPoint({ x: 300, y: 200 }, { width: 600, height: 400, left: 100, top: 100 }), { x: 33.33, y: 25 });
 });
 
 test('a degenerate viewport never produces an invalid origin', () => {

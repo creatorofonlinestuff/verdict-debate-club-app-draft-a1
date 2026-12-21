@@ -5,8 +5,8 @@
 // reaches the login screen, and the raw provider parameters are stripped from
 // the address bar so a refresh cannot replay the failure.
 
-import { friendlyAuthError } from './auth-policy';
-import { isChamberRole, type ChamberRole } from './chamber-theme';
+import { friendlyAuthError } from './policy';
+import { isChamberRole, type ChamberRole } from '../chamber-theme';
 
 export type OAuthCallbackState = {
   error: string | null;

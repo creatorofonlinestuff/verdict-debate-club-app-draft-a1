@@ -10,7 +10,7 @@ import {
   validateCredentials,
   validateEmailAddress,
   validatePassword,
-} from '../src/lib/auth-policy.ts';
+} from '../src/lib/auth/policy.ts';
 import { parseFirebaseConfig } from '../src/lib/firebase.ts';
 
 test('email normalisation and validation', () => {

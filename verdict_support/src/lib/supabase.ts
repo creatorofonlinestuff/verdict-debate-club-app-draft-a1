@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { shouldAutoDetectSession } from './auth/oauth';
 
 // `import.meta.env` only exists under Vite; guard so Node-side tooling and
 // unit tests can import types/helpers without crashing.
@@ -15,7 +16,10 @@ export const supabase = supabaseConfigured
       auth: {
         persistSession: true,
         autoRefreshToken: true,
-        detectSessionInUrl: true,
+        // The dedicated /auth/callback route exchanges the PKCE code itself;
+        // everywhere else supabase-js may consume the URL (magic links,
+        // recovery, implicit OAuth).
+        detectSessionInUrl: typeof window === 'undefined' || shouldAutoDetectSession(window.location.pathname),
         // Stable key so sessions survive deploys and are easy to clear in
         // sign-out-from-everywhere flows; not the library default.
         storageKey: 'verdict-support-auth',

@@ -14,9 +14,10 @@
 // All functions throw the provider error unchanged; callers map it with
 // `friendlyAuthError` (lib/auth-policy.ts) before showing anything.
 import type { Session, User } from '@supabase/supabase-js';
-import { supabase, type Profile } from './supabase';
-import { firebaseConfigured, signInWithFirebaseSocial as signInWithFirebaseProvider, signOutFirebase, type FirebaseSocialProvider } from './firebase';
-import { authRedirectUrl, normalizeEmail, sanitizeDisplayName } from './auth-policy';
+import { supabase, type Profile } from '../supabase';
+import { firebaseConfigured, signInWithFirebaseSocial as signInWithFirebaseProvider, signOutFirebase, type FirebaseSocialProvider } from '../firebase';
+import { authRedirectUrl, normalizeEmail, sanitizeDisplayName } from './policy';
+import { googleOAuthOptions, oauthRedirectUrl } from './oauth';
 
 export { firebaseConfigured };
 
@@ -118,11 +119,9 @@ export async function startOAuth(provider: 'google' | 'azure'): Promise<void> {
   const client = requireSupabase();
   const { error } = await client.auth.signInWithOAuth({
     provider,
-    options: {
-      redirectTo: authRedirectUrl(window.location.origin),
-      ...(provider === 'azure' ? { scopes: 'email' } : {}),
-      queryParams: provider === 'google' ? { prompt: 'select_account' } : undefined,
-    },
+    options: provider === 'google'
+      ? googleOAuthOptions(window.location.origin)
+      : { redirectTo: oauthRedirectUrl(window.location.origin), scopes: 'email' },
   });
   if (error) throw error;
 }

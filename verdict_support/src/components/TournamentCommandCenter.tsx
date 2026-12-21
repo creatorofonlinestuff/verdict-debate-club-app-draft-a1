@@ -4,6 +4,7 @@ import { ResilientStorage } from '../lib/resilientStorage';
 import { fitBtlSideBias } from '../lib/models/btl';
 import { estimateFacets } from '../lib/models/mfrm';
 import { optimalPairings, assignSides } from '../lib/models/pairing';
+import { swissPair } from '../lib/math/swissPairing';
 import { conservativeRating, newSkillRating, updateMultiTeamRatings, type SkillRating } from '../lib/models/ratings';
 import { newGlickoRating, glickoUpdate, powerPair, speakerPointDistribution, type GlickoRating, type TeamStanding, type TournamentBallot } from '../lib/tournament';
 import { CalcPopover } from './CalcPopover';
@@ -91,6 +92,11 @@ export function TournamentCommandCenter({ teams, standings, ballots }: {
   const mfrm = useMemo(() => estimateFacets(ballots.flatMap((ballot, index) => Object.entries(ballot.speakerPoints ?? {}).map(([speaker, score]) => ({ judge: ballot.judge ?? `Judge ${index + 1}`, speaker, score }))), { iterations: 80 }), [ballots]);
   const distribution = useMemo(() => speakerPointDistribution(ballots), [ballots]);
   const nextSwiss = useMemo(() => powerPair(standings ?? [], { round: round + 1 }), [standings, round]);
+  const swissEngine = useMemo(() => swissPair((standings ?? teams.map(team => ({ team: team.id, name: team.name, wins: 0, points: 0, rankSum: 0, ballots: 0, opponents: [] } as TeamStanding))).map(row => ({
+    id: row.name,
+    points: row.wins,
+    pastOpponents: row.opponents,
+  })), { exactLimit: 20 }), [standings, teams]);
 
   function toggleCheckIn(name: string) {
     commit({ ...command, checkedIn: checkedIn.has(name) ? command.checkedIn.filter(item => item !== name) : [...command.checkedIn, name] });
@@ -270,6 +276,20 @@ export function TournamentCommandCenter({ teams, standings, ballots }: {
               </TableRow>)}</TableBody>
             </Table> : <p className="command-empty">Tabulate standings to project the next round.</p>}
             {nextSwiss.bye && <p className="command-empty">Bye: {nextSwiss.bye}</p>}
+
+            <h4>Swiss pairing engine <Badge tone={swissEngine.optimal ? 'success' : 'warning'}>{swissEngine.optimal ? 'proven minimum' : 'strong local optimum'}</Badge></h4>
+            <p className="command-empty">Minimum-weight matching over bracket points, side history and repeat matchups ({swissEngine.method === 'exact' ? 'exact bitmask search' : 'Edmonds blossom + 2-opt'}).</p>
+            {swissEngine.pairs.length ? <Table aria-label="Swiss engine pairings">
+              <TableHeader><TableRow><TableHead>Board</TableHead><TableHead>Proposition</TableHead><TableHead>Opposition</TableHead><TableHead className="numeric">Cost</TableHead></TableRow></TableHeader>
+              <TableBody>{swissEngine.pairs.map((pair, index) => <TableRow key={`${pair.prop}-${pair.opp}`}>
+                <TableCell className="numeric">{index + 1}</TableCell>
+                <TableCell>{pair.prop}</TableCell>
+                <TableCell>{pair.opp}</TableCell>
+                <TableCell className="numeric">{Math.round(pair.cost * 10) / 10}</TableCell>
+              </TableRow>)}</TableBody>
+            </Table> : <p className="command-empty">Add at least two teams to pair the field.</p>}
+            {swissEngine.bye && <p className="command-empty">Bye: {swissEngine.bye}</p>}
+            {swissEngine.warnings.map(warning => <p key={warning} className="command-empty">{warning}</p>)}
 
             <div className="command-print-actions">
               <button type="button" className="button secondary" onClick={() => downloadTextFile('break-packet.md', breakPacketToMarkdown(standings ?? [], { tournament: 'Verdict Debate Club', round, breakSize: 8 }), 'text/markdown')}>Break packet · Markdown</button>

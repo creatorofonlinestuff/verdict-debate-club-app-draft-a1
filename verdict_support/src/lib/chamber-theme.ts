@@ -84,17 +84,23 @@ export function normalizeWipeOrigin(x?: unknown, y?: unknown): WipeOrigin {
   return { x: safe(x, DEFAULT_WIPE_ORIGIN.x), y: safe(y, DEFAULT_WIPE_ORIGIN.y) };
 }
 
-/** Convert a pointer position to a clip-path origin without ever leaving the panel. */
+/**
+ * Convert a pointer position to a clip-path origin without ever leaving the
+ * panel. `viewport` may carry the panel's left/top offset, so a click on the
+ * sign-in card maps into the editorial panel that actually performs the wipe.
+ */
 export function wipeOriginFromPoint(
   point: { x?: unknown; y?: unknown },
-  viewport: { width?: unknown; height?: unknown },
+  viewport: { width?: unknown; height?: unknown; left?: unknown; top?: unknown },
 ): WipeOrigin {
   const width = Number(viewport.width);
   const height = Number(viewport.height);
+  const left = Number.isFinite(Number(viewport.left)) ? Number(viewport.left) : 0;
+  const top = Number.isFinite(Number(viewport.top)) ? Number(viewport.top) : 0;
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
     return { ...DEFAULT_WIPE_ORIGIN };
   }
-  return normalizeWipeOrigin((Number(point.x) / width) * 100, (Number(point.y) / height) * 100);
+  return normalizeWipeOrigin(((Number(point.x) - left) / width) * 100, ((Number(point.y) - top) / height) * 100);
 }
 
 export type ChamberStyleVars = {

@@ -531,6 +531,9 @@
   --chamber-ink: #F7F2E8;
   --wipe-x: 50%;
   --wipe-y: 38%;
+  /* One clock for the radial wipe and the accent tokens it morphs into. */
+  --chamber-morph-duration: 880ms;
+  --chamber-morph-ease: cubic-bezier(0.22, 0.72, 0.2, 1);
 }
 
 .chamber-shell .brand-panel { isolation: isolate; }
@@ -542,7 +545,8 @@
   pointer-events: none;
   will-change: clip-path;
   transform: translateZ(0);
-  animation: chamber-wipe 880ms cubic-bezier(0.22, 0.72, 0.2, 1) forwards;
+  backface-visibility: hidden;
+  animation: chamber-wipe var(--chamber-morph-duration) var(--chamber-morph-ease) forwards;
 }
 
 @keyframes chamber-wipe {
@@ -575,7 +579,7 @@
   letter-spacing: 1.1px;
   line-height: 1;
   white-space: nowrap;
-  transition: border-color 520ms var(--vs-ease-standard), color 520ms var(--vs-ease-standard);
+  transition: border-color var(--chamber-morph-duration) var(--chamber-morph-ease), color var(--chamber-morph-duration) var(--chamber-morph-ease);
 }
 
 .chamber-mode-pill i {
@@ -584,17 +588,17 @@
   border-radius: 50%;
   background: var(--chamber-accent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--chamber-accent) 18%, transparent);
-  transition: background 520ms var(--vs-ease-standard), box-shadow 520ms var(--vs-ease-standard);
+  transition: background var(--chamber-morph-duration) var(--chamber-morph-ease), box-shadow var(--chamber-morph-duration) var(--chamber-morph-ease);
 }
 
 .chamber-shell .auth-card {
   position: relative;
   border-color: color-mix(in srgb, var(--chamber-color) 24%, var(--line));
   box-shadow: 0 24px 70px color-mix(in srgb, var(--chamber-color) 20%, transparent), var(--vs-shadow-sm);
-  transition: border-color 520ms var(--vs-ease-standard), box-shadow 520ms var(--vs-ease-standard);
+  transition: border-color var(--chamber-morph-duration) var(--chamber-morph-ease), box-shadow var(--chamber-morph-duration) var(--chamber-morph-ease);
 }
 
-.chamber-shell .auth-card-brand .mini-glyph { background: var(--chamber-color); transition: background 520ms var(--vs-ease-standard); }
+.chamber-shell .auth-card-brand .mini-glyph { background: var(--chamber-color); transition: background var(--chamber-morph-duration) var(--chamber-morph-ease); }
 .chamber-shell .secure-chip i { background: var(--chamber-accent); }
 .chamber-shell .auth-mode-tabs button.current { color: var(--chamber-color); }
 .chamber-shell .role-switch button:hover { border-color: var(--chamber-accent); }
@@ -622,6 +626,7 @@
 .auth-recovery-actions .button { min-height: 32px; padding: 5px 9px; font-size: 0.66rem; }
 
 @media (prefers-reduced-motion: reduce) {
+  .chamber-shell { --chamber-morph-duration: 1ms; }
   .chamber-wipe { animation-duration: 1ms; }
   .chamber-mode-pill, .chamber-mode-pill i, .chamber-shell .auth-card,
   .chamber-shell .auth-card-brand .mini-glyph { transition-duration: 1ms; }

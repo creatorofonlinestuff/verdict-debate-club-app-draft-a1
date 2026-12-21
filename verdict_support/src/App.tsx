@@ -29,8 +29,8 @@ import {
   wipeOriginFromPoint, writeChamberRole, CHAMBER_STORAGE_KEY, OAUTH_ROLE_STORAGE_KEY,
   type ChamberRole, type ChamberTheme, type WipeOrigin,
 } from './lib/chamber-theme';
-import { readOAuthCallback, resolveOAuthRole, stripOAuthErrorParams } from './lib/auth-callback';
-import { probeOAuthProvider } from './lib/oauth-health';
+import { readOAuthCallback, resolveOAuthRole, stripOAuthErrorParams } from './lib/auth/callback';
+import { completeOAuthCallback, isOAuthCallbackPath, startOAuthFlow } from './lib/auth/oauth';
 
 export type UploadedNote = {
   id: string;
@@ -46,11 +46,11 @@ export type UploadedNote = {
 import {
   friendlyAuthError, normalizeEmail, passwordStrength,
   validateCredentials, validateEmailAddress, validatePassword,
-} from './lib/auth-policy';
+} from './lib/auth/policy';
 import {
   firebaseConfigured, loadProfile, requestPasswordReset, resendConfirmationEmail,
   sendSignInLink, signInWithEmail, signInWithFirebaseSocial as bridgeFirebaseSocial,
-  signOutEverywhere, signUpWithEmail, startOAuth as startSupabaseOAuth, updatePassword,
+  signOutEverywhere, signUpWithEmail, updatePassword,
 } from './lib/auth';
 
 type Screen = 'login' | 'register' | 'forgot' | 'update-password';
@@ -222,15 +222,29 @@ export default function App() {
       if (event === 'PASSWORD_RECOVERY') setScreen('update-password');
     });
     const callback = readOAuthCallback(window.location.href);
-    if (callback.error) {
-      setMessage({ type: 'error', text: callback.error });
-      // Strip provider error params so a refresh does not replay the failure.
-      window.history.replaceState(null, '', stripOAuthErrorParams(window.location.href));
+    if (supabase && isOAuthCallbackPath(window.location.pathname)) {
+      // Dedicated PKCE callback route: exchange the code once, then hand the
+      // session to the role-hydration effect below and clean the address bar.
+      void completeOAuthCallback(supabase.auth, window.location.href).then(outcome => {
+        if (outcome.error) setMessage({ type: 'error', text: outcome.error });
+        if (outcome.session) setSession(outcome.session as Session);
+        if (outcome.recovery) setScreen('update-password');
+        window.history.replaceState(null, '', `${window.location.origin}/`);
+      }).catch(error => {
+        setMessage({ type: 'error', text: friendlyAuthError(error) });
+        window.history.replaceState(null, '', `${window.location.origin}/`);
+      });
+    } else {
+      if (callback.error) {
+        setMessage({ type: 'error', text: callback.error });
+        // Strip provider error params so a refresh does not replay the failure.
+        window.history.replaceState(null, '', stripOAuthErrorParams(window.location.href));
+      }
+      // Recovery links land with ?type=recovery (PKCE/code flow) or #type=recovery
+      // (implicit). The PASSWORD_RECOVERY event usually fires too, but do not
+      // depend on event ordering when restoring a session from the URL.
+      if (callback.recovery) setScreen('update-password');
     }
-    // Recovery links land with ?type=recovery (PKCE/code flow) or #type=recovery
-    // (implicit). The PASSWORD_RECOVERY event usually fires too, but do not
-    // depend on event ordering when restoring a session from the URL.
-    if (callback.recovery) setScreen('update-password');
     return () => subscription.unsubscribe();
   }, []);
 
@@ -555,14 +569,6 @@ export default function App() {
     }
     setBusy(true);
     try {
-      // Supabase answers the authorize URL itself when a provider is disabled,
-      // before our callback can run. Probe first so nobody lands on that page.
-      const available = await probeOAuthProvider(provider, { url: supabaseProjectUrl, anonKey: supabaseAnonKey });
-      if (available === false) {
-        setMessage({ type: 'error', text: `${providerName} sign-in is not enabled for this Supabase project yet. Use email and password, a magic link, or the offline demo.` });
-        setBusy(false);
-        return;
-      }
       sessionStorage.setItem(OAUTH_ROLE_STORAGE_KEY, roleMode);
       if (firebaseConfigured) {
         // Firebase owns the popup; lib/auth bridges its credential into a
@@ -571,7 +577,16 @@ export default function App() {
         if (result.bridged) setSession(result.session);
         return; // redirected: browser is navigating away — keep the spinner.
       }
-      await startSupabaseOAuth(provider);
+      // The authorize URL is probed before navigating, so a disabled provider
+      // or a rejected redirect URL can never render Supabase's raw JSON page.
+      const result = await startOAuthFlow(supabase.auth, provider, window.location.origin, {
+        settings: { url: supabaseProjectUrl, anonKey: supabaseAnonKey },
+      });
+      if (!result.redirected) {
+        sessionStorage.removeItem(OAUTH_ROLE_STORAGE_KEY);
+        setMessage({ type: 'error', text: `${providerName} sign-in could not finish. ${result.error}` });
+        setBusy(false);
+      }
     } catch (error) {
       sessionStorage.removeItem(OAUTH_ROLE_STORAGE_KEY);
       setMessage({ type: 'error', text: `${providerName} sign-in could not finish. ${friendlyAuthError(error)}` });
@@ -969,10 +984,15 @@ function AuthPanel(props: AuthPanelProps) {
         role="tab"
         aria-selected={roleMode === role}
         className={roleMode === role ? 'selected' : ''}
-        onClick={event => setRoleMode(role, wipeOriginFromPoint(
-          { x: event.clientX, y: event.clientY },
-          { width: window.innerWidth, height: window.innerHeight },
-        ))}
+        onClick={event => {
+          const panel = document.querySelector('.brand-panel')?.getBoundingClientRect();
+          setRoleMode(role, wipeOriginFromPoint(
+            { x: event.clientX, y: event.clientY },
+            panel
+              ? { width: panel.width, height: panel.height, left: panel.left, top: panel.top }
+              : { width: window.innerWidth, height: window.innerHeight },
+          ));
+        }}
       ><b>{label}</b><small>{detail}</small></button>)}
     </div>}
 

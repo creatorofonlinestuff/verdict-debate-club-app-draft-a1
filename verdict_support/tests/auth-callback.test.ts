@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readOAuthCallback, resolveOAuthRole, stripOAuthErrorParams } from '../src/lib/auth-callback.ts';
-import { probeOAuthProvider, providerEnabledFromSettings } from '../src/lib/oauth-health.ts';
+import { readOAuthCallback, resolveOAuthRole, stripOAuthErrorParams } from '../src/lib/auth/callback.ts';
+import { probeOAuthProvider, providerEnabledFromSettings } from '../src/lib/auth/oauth-health.ts';
 
 test('an unsupported provider becomes calm fallback copy', () => {
   const callback = readOAuthCallback('http://localhost:3000/?error=unsupported_provider&error_description=Unsupported%20provider%20google');

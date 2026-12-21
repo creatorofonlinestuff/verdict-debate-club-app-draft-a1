@@ -21,6 +21,9 @@ export function TournamentRoom() {
     const ballots = parseBallotLines(ballotText);
     if (!ballots.length) { setError('Add at least one ballot line: teams in rank order, separated by commas.'); setBusy(false); return; }
     const local = computeStandings(teams, ballots);
+    // The Go engine is a Vercel function; the local dev server has no such
+    // route, and a 404 would only add console noise before the TS fallback.
+    if (!import.meta.env.PROD) { setStandings(local); setEngine('ts'); setBusy(false); return; }
     try {
       const response = await fetch('/api/go/ballot-engine', {
         method: 'POST', headers: { 'content-type': 'application/json' },

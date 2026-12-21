@@ -96,9 +96,41 @@ At 1440x900 the login now measures exactly 900px tall: all three pillars and the
 Supabase CLI is not authenticated in the shell, so `config push` was not run;
 the project's `/auth/v1/settings` currently reports Google as disabled. The
 prepared `supabase/config.toml` references `env(GOOGLE_CLIENT_ID)` and
-`env(GOOGLE_CLIENT_SECRET)` only. After `supabase login` (or
-`SUPABASE_ACCESS_TOKEN`), run `supabase link --project-ref
-lxrrvbdrhpfikbhmickj` and `supabase config push`.
+`env(GOOGLE_CLIENT_SECRET)` only. After `supabase login` (or setting
+`SUPABASE_ACCESS_TOKEN`), run `npm run oauth:google` - it patches the Management
+API when the credentials are present, otherwise it prints the exact curl - or
+`supabase link --project-ref lxrrvbdrhpfikbhmickj` and
+`supabase config push`.
+
+## Latest capture (OAuth PKCE callback and Swiss pairing engine)
+
+- Google sign-in now starts with `skipBrowserRedirect`, preflights the public
+  `/auth/v1/settings` flag, then probes the authorize URL itself, and only
+  navigates when that URL answers with a redirect. With Google disabled in the
+  project, the click stays on the login screen and renders the shadcn `Alert`
+  with Email & password, Magic link and Offline demo - zero console errors, no
+  raw JSON text, measured at `localhost:3000`.
+- `/auth/callback` owns the PKCE exchange (`exchangeCodeForSession`) and then
+  reconciles the pending Student / Mentor / Club organiser role before the
+  Arena header reads it. `supabase-js` auto-detection is disabled on that route
+  only, so a code cannot be exchanged twice.
+- The three radial wipes were measured at 1440x900 with pointer clicks: start
+  `circle(0% at 100% 33.33%)`, mid-flight `circle(135.23% ...)`, settling on
+  Deep Forest `#18392B`, Obsidian `#111315` and Deep Crimson `#5C1D24` with the
+  `CONSTRUCTIVE · STUDENT`, `REBUTTAL · MENTOR` and `ADJUDICATION · ORGANISER`
+  pills. `prefers-reduced-motion: reduce` collapses the 880ms morph to 1ms.
+- At 1440x900 the login is exactly 900px tall (`scrollHeight === clientHeight`
+  for the brand panel and the document): pillars `01`-`03` end at y=610 and the
+  growth stamp at y=660, above the fold with zero clipping. At 390x844
+  `scrollWidth === clientWidth` (375) and no card overflows.
+- The Swiss pairing engine panel (Tournament Command Center → Leaderboard)
+  pairs the four-team sample as Alpha-Beta / Delta-Gamma, badged
+  "proven minimum" from the exact bitmask search. Verified at 1440x900 and
+  390x844 with zero console errors; screenshots
+  `screens/tournament-swiss-engine-desktop.png` and
+  `screens/tournament-swiss-engine-mobile.png`.
+- The local dev server has no Go engine route, so the tournament room now uses
+  the TypeScript mirror outside production instead of logging a 404.
 
 ## Latest capture (formal argument mathematics)
 

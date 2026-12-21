@@ -13,7 +13,8 @@
     "build": "tsc -b && vite build",
     "typecheck:api": "tsc --noEmit --strict --target es2022 --module esnext --moduleResolution bundler --lib es2022,dom --skipLibCheck --types node api/_lib/core.ts api/_lib/supabase.ts api/_lib/engines.ts api/_lib/ai.ts api/_lib/grading.ts api/_lib/routes.ts \"api/index.ts\"",
     "preview": "node server.mjs",
-    "test": "tsx --test tests/*.test.ts"
+    "test": "tsx --test tests/*.test.ts",
+    "oauth:google": "tsx scripts/enable-google-oauth.ts"
   },
   "dependencies": {
     "@noble/ciphers": "^2.5.0",
