@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import {
-  Bell, BellOff, BellRing, ClipboardCopy, ClipboardList, Mic, MicOff, Pause, Play, Plus, RotateCcw, Scale, Share2, ShieldCheck,
-  SkipBack, SkipForward, Timer, Trash2, Trophy, Users,
+  Bell, BellOff, BellRing, ClipboardCopy, ClipboardList, LogOut, Mic, MicOff, Pause, Play, Plus, RotateCcw, Scale, Share2, ShieldCheck,
+  SkipBack, SkipForward, Timer, Trash2, Trophy, Users, Wifi, WifiOff,
 } from 'lucide-react';
 import { sideOfSegment } from '../lib/flow';
 import {
@@ -19,6 +19,7 @@ import { DEFAULT_AUDIENCES, analyseForAudience, normalizeVaf } from '../lib/mode
 import { expectedUtility, sanitizeChain } from '../lib/models/impact';
 import { CalcPopover } from './CalcPopover';
 import { Badge, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Tabs, TabsList, TabsTrigger, Tooltip, TooltipProvider } from './ui';
+import { CHAMBER_ORDER, chamberCssVars, chamberForRole, readChamberRole, roleLabel, writeChamberRole, type ChamberRole } from '../lib/chamber-theme';
 
 type GraphArgument = { id: string; side: 'proposition' | 'opposition' | 'neutral'; speech?: number };
 type ArenaTeam = { id: string; name: string };
@@ -64,6 +65,15 @@ const defaultGraph: GraphArgument[] = [
 
 const storage = new ResilientStorage({ namespace: 'verdict-arena', schemaVersion: 1 });
 const demoRoomFallback = 'DEMO-ROOM';
+const ARENA_OFFLINE_KEY = 'verdict-arena-offline';
+
+function readOfflineMode(): boolean {
+  try {
+    return localStorage.getItem(ARENA_OFFLINE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 function wrapNodeLabel(label: string, maxChars: number, maxLines: number): string[] {
   const words = String(label ?? '').split(/\s+/).filter(Boolean);
@@ -144,6 +154,9 @@ export function Arena() {
   const [copied, setCopied] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [graphNarrow, setGraphNarrow] = useState(false);
+  const [chamberRole, setChamberRole] = useState<ChamberRole>(() => readChamberRole(sessionStorage));
+  const [offlineMode, setOfflineMode] = useState(readOfflineMode);
+  const chamber = chamberForRole(chamberRole);
 
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const audioRef = useRef<AudioContext | null>(null);
@@ -217,6 +230,11 @@ export function Arena() {
     query.addEventListener('change', sync);
     return () => query.removeEventListener('change', sync);
   }, []);
+
+  useEffect(() => { writeChamberRole(sessionStorage, chamberRole); }, [chamberRole]);
+  useEffect(() => {
+    try { localStorage.setItem(ARENA_OFFLINE_KEY, offlineMode ? '1' : '0'); } catch { /* storage blocked */ }
+  }, [offlineMode]);
 
   useEffect(() => { remainingRef.current = remaining; }, [remaining]);
   useEffect(() => { segmentIndexRef.current = segmentIndex; }, [segmentIndex]);
@@ -393,6 +411,19 @@ export function Arena() {
     try { await navigator.clipboard?.writeText(link); setCopied(true); window.setTimeout(() => setCopied(false), 1800); } catch { setCopied(false); }
   }
 
+  async function signOutOfArena() {
+    try {
+      const { signOutEverywhere } = await import('../lib/auth');
+      await signOutEverywhere();
+    } catch {
+      // Offline or unconfigured auth still leaves the local context below.
+    }
+    try {
+      for (const key of ['verdict-chamber-role', 'verdict-oauth-role', 'verdict-preview-role', 'verdict-local-role']) sessionStorage.removeItem(key);
+    } catch { /* storage blocked */ }
+    window.location.assign('/');
+  }
+
   const nodeRadius = 30;
   const edge = (from: { x: number; y: number }, to: { x: number; y: number }) => {
     const angle = Math.atan2(to.y - from.y, to.x - from.x);
@@ -402,7 +433,13 @@ export function Arena() {
     };
   };
 
-  return <TooltipProvider><div className="arena-shell">
+  return <TooltipProvider><div
+    className="arena-shell"
+    data-chamber={chamber.id}
+    data-role={chamber.role}
+    data-offline={offlineMode ? 'true' : undefined}
+    style={chamberCssVars(chamber) as CSSProperties}
+  >
     <header className="arena-topbar">
       <a className="arena-brand" href="/"><span className="mini-glyph">V</span><span>Verdict Arena<small>ROOM {roomCode}</small></span></a>
       <div className="arena-topbar-actions">
@@ -410,6 +447,21 @@ export function Arena() {
         <Tooltip label={copied ? 'Room link on your clipboard' : `Share ${window.location.origin}/arena/${roomCode}`}>
           <button className="button secondary" onClick={() => void copyRoomLink()}>{copied ? <ClipboardCopy size={14} /> : <Share2 size={14} />}{copied ? 'Link copied' : 'Copy room link'}</button>
         </Tooltip>
+      </div>
+      <div className="arena-context-row">
+        <span className="chamber-mode-pill arena-chamber-pill" aria-live="polite" title={chamber.summary}><i aria-hidden="true" />{chamber.badge}</span>
+        <div className="arena-role-switch" role="group" aria-label="Arena role context">
+          {CHAMBER_ORDER.map(role => <button
+            key={role}
+            type="button"
+            aria-pressed={chamberRole === role}
+            onClick={() => setChamberRole(role)}
+          >{roleLabel(role)}</button>)}
+        </div>
+        <button type="button" className={`arena-offline-toggle ${offlineMode ? 'active' : ''}`} aria-pressed={offlineMode} onClick={() => setOfflineMode(current => !current)}>
+          {offlineMode ? <WifiOff size={12} /> : <Wifi size={12} />}{offlineMode ? 'Offline mode' : 'Online'}
+        </button>
+        <button type="button" className="quiet-link arena-signout" onClick={() => void signOutOfArena()}><LogOut size={13} />Sign out</button>
       </div>
     </header>
 

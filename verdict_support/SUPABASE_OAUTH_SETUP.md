@@ -12,3 +12,21 @@ The app uses Supabase Auth for Google and Microsoft OAuth. OAuth cannot be activ
 The Supabase URL allowlist must also include the app URL used in `redirectTo`, such as `http://localhost:4173`. The Microsoft request asks for the `email` scope so the account can receive an email identity claim. See [Supabase Google provider docs](https://supabase.com/docs/guides/auth/social-sign-in/auth-google), [Supabase redirect URL docs](https://supabase.com/docs/guides/auth/redirect-urls) and [Supabase Azure provider docs](https://supabase.com/docs/guides/auth/social-sign-in/auth-azure).
 
 Without Supabase configuration, the app uses its local email/password account service. Google and Microsoft accounts cannot be authenticated by the local SQLite server.
+
+## Pushing the Google provider from `supabase/config.toml`
+
+`supabase/config.toml` keeps the provider credentials as environment references
+(`env(GOOGLE_CLIENT_ID)` and `env(GOOGLE_CLIENT_SECRET)`) - never literal values.
+With both variables set in the shell:
+
+```powershell
+npx supabase login                       # or set SUPABASE_ACCESS_TOKEN
+npx supabase link --project-ref lxrrvbdrhpfikbhmickj
+npx supabase config validate
+npx supabase config push
+```
+
+The project ref above is the one in `.env` and in the existing auth docs. The
+CLI needs an authenticated Supabase account for the link/push steps; the app
+itself degrades to email, magic link or the offline demo when a provider is not
+enabled.

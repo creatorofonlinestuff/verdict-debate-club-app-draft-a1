@@ -14,6 +14,7 @@ for the cloud path, and Python/Go helper runtimes.
   - `src/components/ArgumentMathPanel.tsx` - arena tabs for formal semantics, judge consensus, evidence authority and Glicko-2 telemetry; `FailoverHealth.tsx` covers auth/sync/WAL and the streaming rubric.
   - `src/lib/dossier.ts` - evidence dossier helpers (YouTube parsing, balanced briefs, excerpt-to-card forging).
   - `src/lib/client-rbac.ts` - offline RBAC sandbox persisted through `resilientStorage` with an outbox.
+  - `src/lib/chamber-theme.ts` - shared Student/Mentor/Organiser chamber palettes used by login and the Arena header; `auth-callback.ts` sanitises OAuth returns and reconciles the pending role, and `oauth-health.ts` preflights provider availability before a redirect.
   - `src/components/Arena.tsx` serves the standalone `/arena/:roomCode` route (resolved in `src/main.tsx`). It is lazy-loaded so the entry chunk stays below the bundle budget; `vite.config.ts` splits vendor code with `manualChunks`.
   - `src/components/ui/` - shadcn-style primitives (Tabs, Dialog/Sheet, Popover, Tooltip, Badge, Table, Command) built on Radix, `cmdk` and `lucide-react`; styles live in `src/styles/editorial.css`.
   - `src/components/CryptoIntegrityPanel.tsx` - the Tournament Command Center integrity tab: LSAG ring ballots, the ML-KEM-768 + X25519 motion vault, and the SHA3-256 sparse Merkle tabulation ledger.
@@ -25,7 +26,7 @@ for the cloud path, and Python/Go helper runtimes.
 - `go-engine/` - canonical Go package with tests (keep `api/go/*.go` in sync).
 - `python/` - local Python helpers: AI gateway with encrypted audit, model fit, nuance analyzer, corpus ingestion.
 - `shared/` - pure JS rules shared by server, api and tests: `rbac.js`, `guest-guard.js`, `debate-formats.js`, `round-integrity.js`, `motion-vault.mjs`, `motion-synthesis.mjs` (combinatorial motion generator used by the keyless fallbacks).
-- `supabase/migrations/` - Postgres schema + RLS (apply in timestamp order).
+- `supabase/migrations/` - Postgres schema + RLS (apply in timestamp order). `supabase/config.toml` references OAuth credentials as `env(GOOGLE_CLIENT_ID)` / `env(GOOGLE_CLIENT_SECRET)`; never inline them. `npx supabase config push` needs an authenticated CLI.
 - `tests/` - Node test suite. `python_tests/` - Python analyzer tests.
 
 ## Commands

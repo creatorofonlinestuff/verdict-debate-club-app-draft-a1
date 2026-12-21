@@ -1,10 +1,98 @@
 /* Live Debate Arena: floor timer, POI buzzer, transcript, Dung graph, standings. */
 
 .arena-shell {
+  --chamber-color: #18392B;
+  --chamber-accent: #B8D8B4;
+  --chamber-ink: #F7F2E8;
   min-height: 100vh;
   background: var(--canvas);
   color: var(--ink);
   font-family: var(--vs-font-sans);
+}
+
+.arena-shell .arena-topbar {
+  flex-wrap: wrap;
+  border-top: 3px solid var(--chamber-color);
+  transition: border-color 520ms var(--vs-ease-standard);
+}
+
+.arena-shell .arena-brand .mini-glyph { background: var(--chamber-color); transition: background 520ms var(--vs-ease-standard); }
+
+.arena-context-row {
+  flex: 1 0 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.arena-shell .arena-chamber-pill {
+  border-color: color-mix(in srgb, var(--chamber-color) 28%, var(--line));
+  background: color-mix(in srgb, var(--chamber-color) 9%, var(--surface));
+  color: var(--chamber-color);
+}
+
+.arena-shell .arena-chamber-pill i {
+  background: var(--chamber-color);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--chamber-color) 14%, transparent);
+}
+
+.arena-role-switch {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-raised);
+}
+
+.arena-role-switch button {
+  min-height: 26px;
+  padding: 3px 9px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.62rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background var(--vs-duration-fast) var(--vs-ease-standard), color var(--vs-duration-fast) var(--vs-ease-standard);
+}
+
+.arena-role-switch button:hover { color: var(--ink); }
+.arena-role-switch button[aria-pressed="true"] { background: var(--chamber-color); color: #fffdf9; }
+
+.arena-offline-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 3px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.62rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.arena-offline-toggle.active {
+  border-color: color-mix(in srgb, var(--vs-color-warning-text) 42%, var(--line));
+  background: var(--vs-color-warning-surface);
+  color: var(--vs-color-warning-text);
+}
+
+.arena-signout { margin-left: auto; color: var(--muted); }
+.arena-signout:hover { color: var(--ink); }
+
+@media (max-width: 640px) {
+  .arena-signout { margin-left: 0; }
+  .arena-role-switch { order: 3; }
 }
 
 .arena-topbar {

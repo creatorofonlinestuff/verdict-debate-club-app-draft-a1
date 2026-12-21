@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
 import { estimateSkill } from './lib/adaptive';
-import { supabase, type Motion, type Observation, type Profile, type Skill } from './lib/supabase';
+import { supabase, supabaseAnonKey, supabaseProjectUrl, type Motion, type Observation, type Profile, type Skill } from './lib/supabase';
 import { recommendMotion, type MotionPreferences, type MotionWithSkills } from './lib/recommendation';
 import { createPreviewData, loadPreviewData, persistPreviewData, PREVIEW_STUDENT_ID, previewMotions, previewSkills, type PreviewData } from './lib/preview';
 import { localApi, type LocalAccount } from './lib/local-api';
 import { ClubAdminWorkspace, LocalMentorWorkspace } from './LocalWorkspaces';
+import { OrganiserPreview } from './components/OrganiserPreview';
 import { ThemePicker, VoiceTextarea } from './ComfortTools';
 import { CoachWorkspace } from './CoachWorkspace';
 import { PaperBuilder } from './PaperBuilder';
@@ -22,6 +23,14 @@ import { AdminDashboard } from './components/AdminDashboard';
 import { TournamentRoom } from './components/TournamentRoom';
 import { PrepRoomStudio } from './components/PrepRoomStudio';
 import { clearGuestCredentials, deviceFingerprint, readGuestCredentials, saveGuestCredentials } from './lib/guest';
+import { Alert, AlertDescription, AlertTitle } from './components/ui/alert';
+import {
+  chamberCssVars, chamberForRole, nextChamberRole, normalizeWipeOrigin,
+  wipeOriginFromPoint, writeChamberRole, CHAMBER_STORAGE_KEY, OAUTH_ROLE_STORAGE_KEY,
+  type ChamberRole, type ChamberTheme, type WipeOrigin,
+} from './lib/chamber-theme';
+import { readOAuthCallback, resolveOAuthRole, stripOAuthErrorParams } from './lib/auth-callback';
+import { probeOAuthProvider } from './lib/oauth-health';
 
 export type UploadedNote = {
   id: string;
@@ -35,7 +44,7 @@ export type UploadedNote = {
   createdAt: string;
 };
 import {
-  friendlyAuthError, isPasswordRecoveryRedirect, normalizeEmail, passwordStrength,
+  friendlyAuthError, normalizeEmail, passwordStrength,
   validateCredentials, validateEmailAddress, validatePassword,
 } from './lib/auth-policy';
 import {
@@ -45,7 +54,7 @@ import {
 } from './lib/auth';
 
 type Screen = 'login' | 'register' | 'forgot' | 'update-password';
-type RoleMode = 'student' | 'mentor' | 'club_admin';
+type RoleMode = ChamberRole;
 type SignupPath = 'student' | 'join' | 'club';
 type Debate = { id: string; motion: string; debated_on: string; format: string | null };
 type Goal = { id: string; title: string; skill_id: string | null; status: string; reason?: string | null };
@@ -69,9 +78,11 @@ export default function App() {
   const [screen, setScreen] = useState<Screen>('login');
   const [signupPath, setSignupPath] = useState<SignupPath>('student');
   const [roleMode, setRoleMode] = useState<RoleMode>(() => {
-    const saved = sessionStorage.getItem('verdict-oauth-role') || sessionStorage.getItem('verdict-local-role');
+    const saved = sessionStorage.getItem(OAUTH_ROLE_STORAGE_KEY) || sessionStorage.getItem(CHAMBER_STORAGE_KEY) || sessionStorage.getItem('verdict-local-role');
     return saved === 'mentor' || saved === 'club_admin' ? saved : 'student';
   });
+  const [chamberOrigin, setChamberOrigin] = useState<WipeOrigin>({ x: 50, y: 38 });
+  const [chamberAuto, setChamberAuto] = useState(true);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ type: 'error' | 'success' | 'info'; text: string } | null>(null);
   const [displayName, setDisplayName] = useState('');
@@ -122,12 +133,29 @@ export default function App() {
     setPreviewData(next);
   }
 
-  function enterPreview(role: 'student' | 'mentor') {
+  function enterPreview(role: RoleMode) {
     sessionStorage.setItem('verdict-preview-role', role);
     setPreviewRole(role);
     setRoleMode(role);
     setActiveTab('overview');
     setMessage(null);
+  }
+
+  function selectRole(role: RoleMode, origin?: WipeOrigin) {
+    setRoleMode(role);
+    setChamberOrigin(normalizeWipeOrigin(origin?.x, origin?.y));
+    setChamberAuto(false);
+  }
+
+  function continueInDemo() {
+    if (busy) return;
+    setChamberAuto(false);
+    enterPreview(roleMode);
+  }
+
+  function focusEmailFallback() {
+    setMessage(null);
+    window.requestAnimationFrame(() => document.getElementById('auth-email')?.focus());
   }
 
   function leavePreview() {
@@ -193,24 +221,39 @@ export default function App() {
       if (nextSession) { setPreviewRole(null); sessionStorage.removeItem('verdict-preview-role'); }
       if (event === 'PASSWORD_RECOVERY') setScreen('update-password');
     });
-    const oauthError = new URLSearchParams(window.location.search).get('error_description') || new URLSearchParams(window.location.search).get('error');
-    if (oauthError) {
-      setMessage({ type: 'error', text: `Sign in did not finish: ${oauthError}` });
+    const callback = readOAuthCallback(window.location.href);
+    if (callback.error) {
+      setMessage({ type: 'error', text: callback.error });
       // Strip provider error params so a refresh does not replay the failure.
-      const cleaned = new URL(window.location.href);
-      cleaned.searchParams.delete('error'); cleaned.searchParams.delete('error_description'); cleaned.searchParams.delete('error_code');
-      window.history.replaceState(null, '', `${cleaned.pathname}${cleaned.search}${cleaned.hash}`);
+      window.history.replaceState(null, '', stripOAuthErrorParams(window.location.href));
     }
     // Recovery links land with ?type=recovery (PKCE/code flow) or #type=recovery
     // (implicit). The PASSWORD_RECOVERY event usually fires too, but do not
     // depend on event ordering when restoring a session from the URL.
-    if (isPasswordRecoveryRedirect(window.location.href)) setScreen('update-password');
+    if (callback.recovery) setScreen('update-password');
     return () => subscription.unsubscribe();
   }, []);
 
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0 });
   }, [previewRole, screen, activeTab]);
+
+  useEffect(() => {
+    writeChamberRole(sessionStorage, roleMode);
+  }, [roleMode]);
+
+  // A calm chamber cadence previews the three debate phases until the person
+  // touches the sign-in surface. It never runs under reduced motion, while a
+  // message is showing, or during a request.
+  useEffect(() => {
+    if (!chamberAuto || screen !== 'login' || previewRole || busy || message) return;
+    if (typeof window.matchMedia !== 'function' || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const timer = window.setInterval(() => {
+      setRoleMode(current => nextChamberRole(current));
+      setChamberOrigin({ x: 50, y: 38 });
+    }, 14_000);
+    return () => window.clearInterval(timer);
+  }, [chamberAuto, screen, previewRole, busy, message]);
 
   useEffect(() => {
     if (!supabase) {
@@ -241,15 +284,29 @@ export default function App() {
     return () => { alive = false; };
   }, [session, localAccount]);
 
-  // OAuth returns through the session listener, so enforce the same role check
-  // that password sign-in performs before displaying a portal.
+  // OAuth returns through the session listener. Reconcile the role chosen
+  // before the redirect with the profile Supabase restored, and keep that role
+  // in sessionStorage for the Arena header.
   useEffect(() => {
     if (!session || !profile || screen !== 'login') return;
-    if (profile.role === roleMode) { sessionStorage.removeItem('verdict-oauth-role'); return; }
-    sessionStorage.removeItem('verdict-oauth-role');
-    void supabase?.auth.signOut();
-    setMessage({ type: 'error', text: roleMode === 'mentor' ? 'This account is not an authorised mentor account. Ask your club administrator for an invitation.' : 'This is a mentor account. Choose Mentor sign in to continue.' });
-  }, [session, profile, screen, roleMode]);
+    const pending = sessionStorage.getItem(OAUTH_ROLE_STORAGE_KEY);
+    const hydration = resolveOAuthRole(pending, profile.role);
+    sessionStorage.removeItem(OAUTH_ROLE_STORAGE_KEY);
+    if (hydration.mismatch) {
+      void supabase?.auth.signOut();
+      setMessage({
+        type: 'error',
+        text: pending === 'mentor'
+          ? 'This account is not an authorised mentor account. Ask your club administrator for an invitation.'
+          : pending === 'club_admin'
+            ? 'This account is not set up as a club organiser. Ask your club owner for an invitation.'
+            : 'This account is not set up for the student chamber. Choose the sign-in space that matches your role.',
+      });
+      return;
+    }
+    setRoleMode(hydration.role);
+    writeChamberRole(sessionStorage, hydration.role);
+  }, [session, profile, screen]);
 
   useEffect(() => {
     if (!session?.user || profile?.role !== 'student' || !supabase) return;
@@ -491,14 +548,22 @@ export default function App() {
 
   async function startOAuth(provider: 'google' | 'azure') {
     setMessage(null);
+    const providerName = provider === 'azure' ? 'Microsoft' : 'Google';
     if (!supabase) {
-      const providerName = provider === 'azure' ? 'Microsoft' : 'Google';
       setMessage({ type: 'info', text: `${providerName} sign-in is not connected to this workspace yet. You can create an account or sign in with email here.` });
       return;
     }
     setBusy(true);
     try {
-      sessionStorage.setItem('verdict-oauth-role', roleMode);
+      // Supabase answers the authorize URL itself when a provider is disabled,
+      // before our callback can run. Probe first so nobody lands on that page.
+      const available = await probeOAuthProvider(provider, { url: supabaseProjectUrl, anonKey: supabaseAnonKey });
+      if (available === false) {
+        setMessage({ type: 'error', text: `${providerName} sign-in is not enabled for this Supabase project yet. Use email and password, a magic link, or the offline demo.` });
+        setBusy(false);
+        return;
+      }
+      sessionStorage.setItem(OAUTH_ROLE_STORAGE_KEY, roleMode);
       if (firebaseConfigured) {
         // Firebase owns the popup; lib/auth bridges its credential into a
         // Supabase session (or falls back to Supabase OAuth redirect).
@@ -508,8 +573,7 @@ export default function App() {
       }
       await startSupabaseOAuth(provider);
     } catch (error) {
-      sessionStorage.removeItem('verdict-oauth-role');
-      const providerName = provider === 'azure' ? 'Microsoft' : 'Google';
+      sessionStorage.removeItem(OAUTH_ROLE_STORAGE_KEY);
       setMessage({ type: 'error', text: `${providerName} sign-in could not finish. ${friendlyAuthError(error)}` });
       setBusy(false);
     }
@@ -745,13 +809,14 @@ export default function App() {
   if (authLoading) return <main className="loading-screen"><div className="loader-mark">V</div><h1>Opening your private space</h1><p>Checking your saved session.</p></main>;
   if (previewRole && !session) {
     if (previewRole === 'mentor') return <MentorPreviewWorkspace profile={previewMentorProfile} data={previewData} onExit={leavePreview} onReset={resetPreview} onSaveFeedback={savePreviewMentorFeedback} />;
+    if (previewRole === 'club_admin') return <OrganiserPreview onExit={leavePreview} />;
     return studentWorkspace;
   }
   if ((!session?.user && !localAccount) || screen === 'update-password') return (
-    <AuthLayout>
+    <AuthLayout roleMode={roleMode} chamberOrigin={chamberOrigin} onInteract={() => setChamberAuto(false)}>
       <AuthPanel
         screen={screen} setScreen={next => { setScreen(next); setMessage(null); }} signupPath={signupPath} setSignupPath={setSignupPath}
-        roleMode={roleMode} setRoleMode={setRoleMode}
+        roleMode={roleMode} setRoleMode={selectRole}
         displayName={displayName} setDisplayName={setDisplayName} clubName={clubName} setClubName={setClubName} inviteCode={inviteCode} setInviteCode={setInviteCode}
         email={email} setEmail={setEmail} password={password} setPassword={setPassword}
         confirmPassword={confirmPassword} setConfirmPassword={setConfirmPassword}
@@ -759,6 +824,7 @@ export default function App() {
         busy={busy} secondaryBusy={secondaryBusy} confirmationEmail={confirmationEmail}
         onResendConfirmation={handleResendConfirmation} onSendSignInLink={handleSendSignInLink}
         message={message} onSubmit={handleAuth} onOAuth={startOAuth} onPreview={enterPreview} previewEnabled={!supabase} onGuest={() => void startGuest()} guestEnabled={!supabase} showPasswordRecovery={Boolean(supabase)} oauthEnabled={Boolean(supabase)} firebaseEnabled={firebaseConfigured} localMode={!supabase}
+        onEmailFallback={focusEmailFallback} onOfflineFallback={continueInDemo}
       />
     </AuthLayout>
   );
@@ -773,12 +839,55 @@ export default function App() {
   return studentWorkspace;
 }
 
-function AuthLayout({ children }: { children: React.ReactNode }) {
-  return <main className="auth-shell">
-    <section className="brand-panel" aria-label="Verdict Support introduction">
+function AuthLayout({ children, roleMode, chamberOrigin, onInteract }: {
+  children: React.ReactNode;
+  roleMode: RoleMode;
+  chamberOrigin: WipeOrigin;
+  onInteract: () => void;
+}) {
+  const target = chamberForRole(roleMode);
+  const [settled, setSettled] = useState<ChamberTheme>(target);
+  const [wipe, setWipe] = useState<{ theme: ChamberTheme; origin: WipeOrigin; epoch: number } | null>(null);
+  const shown = useRef<ChamberTheme>(target);
+  const epoch = useRef(0);
+
+  useEffect(() => {
+    if (shown.current.id === target.id) return;
+    shown.current = target;
+    epoch.current += 1;
+    setWipe({ theme: target, origin: normalizeWipeOrigin(chamberOrigin.x, chamberOrigin.y), epoch: epoch.current });
+  }, [target, chamberOrigin]);
+
+  const active = wipe?.theme ?? target;
+  const style = {
+    ...chamberCssVars(active),
+    '--wipe-x': `${wipe?.origin.x ?? chamberOrigin.x}%`,
+    '--wipe-y': `${wipe?.origin.y ?? chamberOrigin.y}%`,
+  } as CSSProperties;
+
+  return <main
+    className="auth-shell chamber-shell"
+    data-chamber={active.id}
+    data-role={active.role}
+    style={style}
+    onPointerDownCapture={onInteract}
+    onFocusCapture={onInteract}
+    onKeyDownCapture={onInteract}
+  >
+    <section className="brand-panel" aria-label="Verdict Support introduction" style={{ background: settled.color }}>
+      {wipe && <span
+        key={wipe.epoch}
+        className="chamber-wipe"
+        style={{ background: wipe.theme.color }}
+        aria-hidden="true"
+        onAnimationEnd={() => { setSettled(wipe.theme); setWipe(null); }}
+      />}
       <a className="brand-lockup" href="#" aria-label="Verdict Support"><span className="brand-glyph">V<span>•</span></span><span><b>verdict</b><small>SUPPORT</small></span></a>
       <div className="brand-copy">
-        <p className="eyebrow light">DEBATE · COACHING · EVIDENCE</p>
+        <div className="brand-phase-row">
+          <p className="eyebrow light">DEBATE · COACHING · EVIDENCE</p>
+          <span className="chamber-mode-pill" aria-live="polite" title={active.summary}><i aria-hidden="true" />{active.badge}</span>
+        </div>
         <h1>Make your next argument <em>stronger.</em></h1>
         <p className="brand-subtitle">A calm workspace for practice, evidence and feedback - built for students, mentors and club organisers.</p>
         <ul className="auth-highlights">
@@ -799,15 +908,16 @@ function AuthLayout({ children }: { children: React.ReactNode }) {
 }
 
 type AuthPanelProps = {
-  screen: Screen; setScreen: (screen: Screen) => void; signupPath: SignupPath; setSignupPath: (path: SignupPath) => void; roleMode: RoleMode; setRoleMode: (role: RoleMode) => void;
+  screen: Screen; setScreen: (screen: Screen) => void; signupPath: SignupPath; setSignupPath: (path: SignupPath) => void; roleMode: RoleMode; setRoleMode: (role: RoleMode, origin?: WipeOrigin) => void;
   displayName: string; setDisplayName: (value: string) => void; clubName: string; setClubName: (value: string) => void; inviteCode: string; setInviteCode: (value: string) => void; email: string; setEmail: (value: string) => void;
   password: string; setPassword: (value: string) => void; confirmPassword: string; setConfirmPassword: (value: string) => void; showPassword: boolean; setShowPassword: (value: boolean) => void;
   busy: boolean; secondaryBusy: boolean; confirmationEmail: string; onResendConfirmation: () => void; onSendSignInLink: () => void;
-  message: { type: 'error' | 'success' | 'info'; text: string } | null; onSubmit: (event: FormEvent<HTMLFormElement>) => void; onOAuth: (provider: 'google' | 'azure') => void; onPreview: (role: 'student' | 'mentor') => void; previewEnabled: boolean; onGuest: () => void; guestEnabled: boolean; showPasswordRecovery: boolean; oauthEnabled: boolean; firebaseEnabled: boolean; localMode: boolean;
+  message: { type: 'error' | 'success' | 'info'; text: string } | null; onSubmit: (event: FormEvent<HTMLFormElement>) => void; onOAuth: (provider: 'google' | 'azure') => void; onPreview: (role: RoleMode) => void; previewEnabled: boolean; onGuest: () => void; guestEnabled: boolean; showPasswordRecovery: boolean; oauthEnabled: boolean; firebaseEnabled: boolean; localMode: boolean;
+  onEmailFallback: () => void; onOfflineFallback: () => void;
 };
 
 function AuthPanel(props: AuthPanelProps) {
-  const { screen, setScreen, signupPath, setSignupPath, roleMode, setRoleMode, displayName, setDisplayName, clubName, setClubName, inviteCode, setInviteCode, email, setEmail, password, setPassword, confirmPassword, setConfirmPassword, showPassword, setShowPassword, busy, secondaryBusy, confirmationEmail, onResendConfirmation, onSendSignInLink, message, onSubmit, onOAuth, onPreview, previewEnabled, onGuest, guestEnabled, showPasswordRecovery, oauthEnabled, firebaseEnabled, localMode } = props;
+  const { screen, setScreen, signupPath, setSignupPath, roleMode, setRoleMode, displayName, setDisplayName, clubName, setClubName, inviteCode, setInviteCode, email, setEmail, password, setPassword, confirmPassword, setConfirmPassword, showPassword, setShowPassword, busy, secondaryBusy, confirmationEmail, onResendConfirmation, onSendSignInLink, message, onSubmit, onOAuth, onPreview, previewEnabled, onGuest, guestEnabled, showPasswordRecovery, oauthEnabled, firebaseEnabled, localMode, onEmailFallback, onOfflineFallback } = props;
   const strength = passwordStrength(password);
   const savingPassword = screen === 'register' || screen === 'update-password';
   const loginTitles: Record<RoleMode, [string, string]> = {
@@ -849,12 +959,34 @@ function AuthPanel(props: AuthPanelProps) {
     </div>
 
     {screen === 'login' && <div className="role-switch" role="tablist" aria-label="Choose sign-in type">
-      <button type="button" role="tab" aria-selected={roleMode === 'student'} className={roleMode === 'student' ? 'selected' : ''} onClick={() => setRoleMode('student')}><b>Student</b><small>My learning space</small></button>
-      <button type="button" role="tab" aria-selected={roleMode === 'mentor'} className={roleMode === 'mentor' ? 'selected' : ''} onClick={() => setRoleMode('mentor')}><b>Mentor</b><small>Assigned students</small></button>
-      <button type="button" role="tab" aria-selected={roleMode === 'club_admin'} className={roleMode === 'club_admin' ? 'selected' : ''} onClick={() => setRoleMode('club_admin')}><b>Club organiser</b><small>Criteria and support</small></button>
+      {([
+        ['student', 'Student', 'My learning space'],
+        ['mentor', 'Mentor', 'Assigned students'],
+        ['club_admin', 'Club organiser', 'Criteria and support'],
+      ] as const).map(([role, label, detail]) => <button
+        key={role}
+        type="button"
+        role="tab"
+        aria-selected={roleMode === role}
+        className={roleMode === role ? 'selected' : ''}
+        onClick={event => setRoleMode(role, wipeOriginFromPoint(
+          { x: event.clientX, y: event.clientY },
+          { width: window.innerWidth, height: window.innerHeight },
+        ))}
+      ><b>{label}</b><small>{detail}</small></button>)}
     </div>}
 
-    {message && <Notice message={message} />}
+    {message && (screen === 'login' && message.type === 'error'
+      ? <Alert tone="warning" className="auth-recovery-alert">
+        <AlertTitle>Sign-in needs another route</AlertTitle>
+        <AlertDescription>{message.text}</AlertDescription>
+        <div className="auth-recovery-actions">
+          <button type="button" className="button secondary" onClick={onEmailFallback}>Email &amp; password</button>
+          <button type="button" className="button secondary" disabled={!email || secondaryBusy} onClick={onSendSignInLink}>{secondaryBusy ? 'Sending…' : 'Magic link'}</button>
+          <button type="button" className="button secondary" disabled={busy} onClick={onOfflineFallback}>Offline demo</button>
+        </div>
+      </Alert>
+      : <Notice message={message} />)}
 
     <form className="auth-form" onSubmit={onSubmit}>
       {screen === 'register' && localMode && <>
@@ -873,7 +1005,7 @@ function AuthPanel(props: AuthPanelProps) {
         <label className="field">Your name<input autoComplete="name" value={displayName} onChange={event => setDisplayName(event.target.value)} placeholder="What should we call you?" required minLength={2} maxLength={80} /></label>
         <p className="signup-guidance">New cloud accounts start as students. Ask a club administrator to provision mentor or organiser access.</p>
       </>}
-      {screen !== 'update-password' && <label className="field">Email address<input type="email" autoComplete="email" value={email} onChange={event => setEmail(event.target.value)} placeholder="you@example.com" required /></label>}
+      {screen !== 'update-password' && <label className="field">Email address<input id="auth-email" type="email" autoComplete="email" value={email} onChange={event => setEmail(event.target.value)} placeholder="you@example.com" required /></label>}
       {screen !== 'forgot' && <label className="field">{screen === 'update-password' ? 'New password' : 'Password'}<span className="password-wrap"><input type={showPassword ? 'text' : 'password'} autoComplete={screen === 'register' ? 'new-password' : 'current-password'} value={password} onChange={event => setPassword(event.target.value)} placeholder={screen === 'register' ? 'At least 8 characters' : 'Enter your password'} required minLength={savingPassword ? 8 : undefined} aria-describedby={savingPassword ? 'password-strength-hint' : undefined} /><button type="button" className="show-password" aria-label={showPassword ? 'Hide password' : 'Show password'} onClick={() => setShowPassword(!showPassword)}>{showPassword ? 'Hide' : 'Show'}</button></span></label>}
       {savingPassword && <div className="password-strength" id="password-strength-hint" aria-live="polite">
         <div className={`strength-meter strength-${strength.score}`} aria-hidden="true"><i /><i /><i /><i /></div>
@@ -892,8 +1024,8 @@ function AuthPanel(props: AuthPanelProps) {
     {(screen === 'login' || screen === 'register') && <>
       <div className="email-divider"><span>OR CONTINUE WITH</span></div>
       <div className="oauth-buttons">
-        <button type="button" className={`oauth-button ${oauthEnabled || firebaseEnabled ? '' : 'unconfigured'}`} disabled={busy || !(oauthEnabled || firebaseEnabled)} onClick={() => onOAuth('google')}><GoogleMark /><span><b>Google</b><small>{firebaseEnabled ? 'via Firebase' : 'Setup needed'}</small></span><i>{oauthEnabled || firebaseEnabled ? '↗' : 'Setup'}</i></button>
-        <button type="button" className={`oauth-button ${oauthEnabled || firebaseEnabled ? '' : 'unconfigured'}`} disabled={busy || !(oauthEnabled || firebaseEnabled)} onClick={() => onOAuth('azure')}><MicrosoftMark /><span><b>Microsoft</b><small>{firebaseEnabled ? 'via Firebase' : 'Setup needed'}</small></span><i>{oauthEnabled || firebaseEnabled ? '↗' : 'Setup'}</i></button>
+        <button type="button" aria-label="Continue with Google" className={`oauth-button ${oauthEnabled || firebaseEnabled ? '' : 'unconfigured'}`} disabled={busy || !(oauthEnabled || firebaseEnabled)} onClick={() => onOAuth('google')}><GoogleMark /><span><b>Google</b><small>{firebaseEnabled ? 'via Firebase' : oauthEnabled ? 'via Supabase' : 'Setup needed'}</small></span><i>{oauthEnabled || firebaseEnabled ? '↗' : 'Setup'}</i></button>
+        <button type="button" aria-label="Continue with Microsoft" className={`oauth-button ${oauthEnabled || firebaseEnabled ? '' : 'unconfigured'}`} disabled={busy || !(oauthEnabled || firebaseEnabled)} onClick={() => onOAuth('azure')}><MicrosoftMark /><span><b>Microsoft</b><small>{firebaseEnabled ? 'via Firebase' : oauthEnabled ? 'via Supabase' : 'Setup needed'}</small></span><i>{oauthEnabled || firebaseEnabled ? '↗' : 'Setup'}</i></button>
       </div>
       {firebaseEnabled && <p className="provider-note">Social sign-in runs through Firebase Auth and opens your workspace through Supabase - one account either way.</p>}
       {!oauthEnabled && !firebaseEnabled && <p className="provider-note"><b>Email and password works right now.</b> Google or Microsoft sign-in needs Supabase and Firebase keys in <code>.env</code>.</p>}

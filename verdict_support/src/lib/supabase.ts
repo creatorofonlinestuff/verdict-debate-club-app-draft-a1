@@ -7,6 +7,9 @@ const url = viteEnv.VITE_SUPABASE_URL?.trim();
 const anonKey = viteEnv.VITE_SUPABASE_ANON_KEY?.trim();
 
 export const supabaseConfigured = Boolean(url && anonKey);
+// Public project coordinates for non-client preflights (provider availability).
+export const supabaseProjectUrl = url ?? '';
+export const supabaseAnonKey = anonKey ?? '';
 export const supabase = supabaseConfigured
   ? createClient(url!, anonKey!, {
       auth: {

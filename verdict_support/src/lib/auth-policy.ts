@@ -187,7 +187,16 @@ export function friendlyAuthError(error: unknown): string {
     text.includes('unsupported provider') ||
     text.includes('error sending confirmation') && text.includes('provider')
   ) {
-    return 'That sign-in method is not enabled for this project yet. Use email and password, or ask an administrator to finish provider setup (see FIREBASE_SUPABASE_AUTH.md).';
+    return 'That sign-in method is not enabled for this project yet. Use email and password, a magic link, or the offline demo, or ask an administrator to finish provider setup (see FIREBASE_SUPABASE_AUTH.md).';
+  }
+  if (
+    code.includes('validation_failed') ||
+    text.includes('validation_failed') ||
+    text.includes('redirect_uri_mismatch') ||
+    text.includes('invalid redirect') ||
+    text.includes('oauth callback')
+  ) {
+    return 'The sign-in provider could not complete that request. Use email and password, a magic link, or the offline demo instead.';
   }
   if (code.includes('auth/invalid-api-key') || text.includes('invalid api key')) {
     return 'Sign-in is not configured correctly for this deployment. Use email and password, or ask an administrator to check the Firebase/Supabase settings.';

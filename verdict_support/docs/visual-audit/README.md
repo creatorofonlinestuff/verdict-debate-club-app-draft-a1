@@ -70,6 +70,36 @@ The latest pass was driven live through the Playwright MCP browser against
 `localhost:3000` at 1440x900 and 390x844, with the shadcn MCP registry consulted
 for the Tabs and Badge primitives.
 
+## Latest capture (debate-chamber auth and role-aware Arena)
+
+- `screens/chamber-login-constructive-1440.png`,
+  `chamber-login-rebuttal-1440.png`,
+  `chamber-login-adjudication-1440.png` - the three login chambers at
+  1440x900 after clicking Student, Mentor and Club organiser. The measured wipe
+  starts at the pointer (for example `circle(0% at 83.26% 36.56%)`) and runs
+  for 880ms; reduced motion collapses it to an effectively instant transition.
+- `screens/chamber-login-mobile-390.png` - 390x844 login. The editorial
+  highlights collapse by design; `documentElement.scrollWidth === clientWidth`
+  (375) and the card has no horizontal overflow.
+- `screens/chamber-login-oauth-fallback-1440.png` - what happens when the
+  Supabase project has Google disabled: the login stays in place and shows the
+  calm Alert with Email & password, Magic link and Offline demo actions. It does
+  not navigate to a raw Supabase error page.
+- `screens/arena-role-chamber-1440.png` and
+  `arena-role-chamber-mobile-390.png` - the Arena header's role/chamber switcher,
+  offline-mode toggle and sign-out affordance.
+
+At 1440x900 the login now measures exactly 900px tall: all three pillars and the
+`YOUR OWN PACE` progress pill are above the fold with zero bottom clipping.
+
+**Open item:** Google OAuth could not be enabled live in this pass. The
+Supabase CLI is not authenticated in the shell, so `config push` was not run;
+the project's `/auth/v1/settings` currently reports Google as disabled. The
+prepared `supabase/config.toml` references `env(GOOGLE_CLIENT_ID)` and
+`env(GOOGLE_CLIENT_SECRET)` only. After `supabase login` (or
+`SUPABASE_ACCESS_TOKEN`), run `supabase link --project-ref
+lxrrvbdrhpfikbhmickj` and `supabase config push`.
+
 ## Latest capture (formal argument mathematics)
 
 - `screens/math-semantics-desktop.png`, `math-judges-desktop.png`,
