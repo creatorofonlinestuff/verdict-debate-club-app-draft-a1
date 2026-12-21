@@ -13,6 +13,7 @@ import { argumentStatuses, groundedExtension, normalizeFramework, preferredExten
 import { ResilientStorage } from '../lib/resilientStorage';
 import { RoundIntelligence } from './RoundIntelligence';
 import { SparringRoom } from './SparringRoom';
+import { FailoverHealthPanel } from './FailoverHealth';
 import { DEFAULT_AUDIENCES, analyseForAudience, normalizeVaf } from '../lib/models/vaf';
 import { expectedUtility, sanitizeChain } from '../lib/models/impact';
 import { CalcPopover } from './CalcPopover';
@@ -568,6 +569,8 @@ export function Arena() {
         <RoundIntelligence motion={motion} side="proposition" transcript={transcript} elapsedSeconds={Math.max(0, (segment?.durationSeconds ?? 0) - remaining)} framework={framework} speechNames={segments.map(item => item.name)} onExtractArguments={absorbExtracted} poiOpen={poiOpen} />
 
         <SparringRoom motion={motion} side="proposition" />
+
+        <FailoverHealthPanel />
 
         <section className="arena-panel arena-standings-panel" aria-labelledby="arenaStandingsTitle">
           <div className="surface-heading"><div><p className="eyebrow"><Trophy size={11} /> GLICKO-2 TOURNAMENT STANDINGS</p><h2 id="arenaStandingsTitle">Room standings</h2><p>Ratings update after every result; deviations shrink as evidence accumulates.</p></div></div>

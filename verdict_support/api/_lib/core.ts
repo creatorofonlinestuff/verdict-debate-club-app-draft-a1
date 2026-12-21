@@ -13,6 +13,8 @@ export type ApiResponse = {
   json(value: unknown): void;
   setHeader(name: string, value: string): void;
   end(): void;
+  /** Present on the Vercel Node runtime; absent on minimal test doubles. */
+  write?(chunk: string): unknown;
 };
 
 export type Env = Record<string, string | undefined>;
@@ -32,6 +34,34 @@ export function json(response: ApiResponse, status: number, value: unknown, head
 
 export const errorJson = (response: ApiResponse, status: number, message: string, code = ''): void =>
   json(response, status, { error: message, ...(code ? { code } : {}) });
+
+/** True when the runtime can stream (Vercel's Node response exposes write). */
+export const canStream = (response: ApiResponse): boolean => typeof response.write === 'function';
+
+/**
+ * Write newline-delimited JSON frames and close the response. Falls back to a
+ * single JSON document when the runtime has no streaming writer, so callers
+ * never depend on the deployment shape.
+ */
+export function streamJsonLines(
+  response: ApiResponse,
+  status: number,
+  frames: string[],
+  fallback: unknown,
+  headers: Record<string, string> = {},
+): void {
+  if (!canStream(response)) { json(response, status, fallback, headers); return; }
+  response.status(status);
+  response.setHeader('content-type', 'application/x-ndjson; charset=utf-8');
+  response.setHeader('cache-control', headers['cache-control'] ?? 'no-store');
+  response.setHeader('x-content-type-options', 'nosniff');
+  response.setHeader('x-verdict-stream', 'rubric-delta-v1');
+  for (const [name, value] of Object.entries(headers)) {
+    if (name !== 'cache-control') response.setHeader(name, value);
+  }
+  for (const frame of frames) response.write!(`${frame}\n`);
+  response.end();
+}
 
 export type RouteMatch = { name: string; params: Record<string, string> };
 

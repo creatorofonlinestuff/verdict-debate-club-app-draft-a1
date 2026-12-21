@@ -25,16 +25,25 @@ export class SparseMerkleTree {
   private leaves = new Map<string, Uint8Array>();
   private levels: Map<bigint, Uint8Array>[] = [];
   private rootValue: Uint8Array = DEFAULTS[DEPTH];
+  private dirty = false;
 
+  // Insertions only touch the leaf set; the 256-level rebuild happens once,
+  // lazily, when a root or proof is actually requested. Building a queue root
+  // from n entries is then O(n) tree work instead of O(n^2).
   set(key: string, valueHash: Uint8Array): void {
-    const keyHash = keyBytes(key);
-    this.leaves.set(toHex(keyHash), valueHash);
-    this.rebuild();
+    this.leaves.set(toHex(keyBytes(key)), valueHash);
+    this.dirty = true;
   }
 
   delete(key: string): void {
     this.leaves.delete(toHex(keyBytes(key)));
+    this.dirty = true;
+  }
+
+  private ensure(): void {
+    if (!this.dirty) return;
     this.rebuild();
+    this.dirty = false;
   }
 
   private rebuild(): void {
@@ -56,6 +65,7 @@ export class SparseMerkleTree {
   }
 
   root(): string {
+    this.ensure();
     return toHex(this.rootValue);
   }
 
@@ -65,6 +75,7 @@ export class SparseMerkleTree {
 
   /** Inclusion proof, or null when the key has no leaf. */
   prove(key: string): MerkleProof | null {
+    this.ensure();
     const keyHash = keyBytes(key);
     const valueHash = this.leaves.get(toHex(keyHash));
     if (!valueHash) return null;

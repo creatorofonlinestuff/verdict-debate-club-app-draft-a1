@@ -18,6 +18,18 @@ When Supabase URL/key values are configured, the app uses the Supabase client pa
 
 The existing foundation migration defines profiles, clubs, memberships, mentor assignments, skills, debates, skill assessments, feedback, goals, reflections, motions and motion assignments. The local rubric and invitation tables do not yet have Supabase migrations or RLS policies.
 
+## Resilience and grading transport
+
+- `src/lib/auth-continuity.ts` resolves three auth tiers: primary cloud auth, a signed local JWT cached on the device, then a longer-lived offline token that is read-only by policy. Tokens are HMAC-SHA256, JWT-shaped and never contain a password; a blocked storage API degrades to "no session" instead of throwing.
+- `src/lib/failover.ts` is the dual-write adapter: primary database first, replica as a mirror, then a write-ahead queue. Replays carry a stable idempotency key, retries use capped exponential backoff with jitter, and `PersistentQueueStorage` keeps the log across reloads (healing corrupt JSON and mirroring quota failures). The queue exposes a Sparse Merkle root so the pending set can be compared between sessions.
+- `src/lib/grading-stream.ts` is the browser codec: a criterion bitmask, sparse score/rationale deltas, an NDJSON parser that survives arbitrary chunk boundaries, and a bounded LRU cache keyed by `SHA-256(normalisedArgument + rubricHash)`.
+- `src/lib/math/simhash.ts` is the 64-bit SimHash fingerprint and banded index. The grading cache resolves the exact SHA-256 key first and then a rubric-scoped SimHash neighbour, so a one-word edit resolves in milliseconds without a model call. Hamming distance runs on two 32-bit halves with SWAR popcount.
+- `src/lib/math/argument-graph.ts` compresses argument trees: one bitmask per node packs kind, rubric flags, parent and citation presence, while CSR offsets/neighbours and per-edge relation masks carry the rebuttal graph. Citations are dictionary-deduplicated; decoding validates every offset and index.
+- `src/lib/sync/verdictQueue.ts` is the durable IndexedDB write-ahead log: sealed Delta-CRDT deltas (LWW registers ordered by Lamport clock and actor), a materialised view updated in the same transaction, SHA-256 checksums, a Sparse Merkle root, `verify()`/`rebuild()`/`compact()`, and bounded exponential backoff before dead-lettering. Idempotency keys make repeated submissions no-ops.
+- `shared/grading-frames.mjs` is the same frame protocol for the server. `POST /api/debate/grade` accepts `stream: true` and answers `application/x-ndjson` (`meta`, sparse `update` frames, `done`) while a warm-instance `BoundedGradeCache` (`api/_lib/grading.ts`) skips model calls for identical re-submissions. Without a streaming writer the route falls back to one JSON document.
+- `src/components/FailoverHealth.tsx` surfaces the auth tier, database mode, Merkle root, queue replay, IndexedDB WAL controls, argument-graph badges and the live rubric stream in the arena.
+- `tests/chaos-failover.test.ts` injects flapping auth providers, database outages across a storage reload, truncated/corrupt slow-3G streams and cache stampedes; `tests/grading-frames.test.ts` checks the server frames against the browser decoder and the >65% payload reduction.
+
 ## Trust and deployment boundaries
 
 The local server includes input validation, role checks, scoped student reads, expiring one-time invitation codes, HTTP-only sessions and basic per-process rate limits. This is a development/evaluation service, not an internet deployment service. It lacks account recovery mail, account verification, persistent rate limiting, a managed database, encrypted backups, security monitoring and an audited club-administration process.

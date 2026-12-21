@@ -14,6 +14,7 @@ import { createMotionVault } from './shared/motion-vault.mjs';
 import { appealAllowance, evaluateGuestCap, normalizeAppealDecision, normalizeGuestCap, offlineAppealDecision } from './shared/guest-guard.js';
 import { SUB_ADMIN_PERMISSIONS, adminLevelFor, canManageTarget, hasPermission, normalizeAdminRole, parsePermissions } from './shared/rbac.js';
 import { DEFAULT_INTEGRITY_MODE, INTEGRITY_EVENTS, INTEGRITY_MODES, applyIntegrityEvent, integritySnapshot, parseIntegrityState, setIntegrityMode, unlockIntegrityState } from './shared/round-integrity.js';
+import { gradingFrames, rubricHashFor } from './shared/grading-frames.mjs';
 
 // server.mjs is the local development server (SQLite + Vite middleware). On
 // Vercel the API runs from /api (serverless/routes.ts) against Supabase, so
@@ -2335,6 +2336,15 @@ async function handleApi(request, response) {
       });
       const grade = normalizeDebateGradeServer(extractJsonObject(reply));
       if (!grade) throw Object.assign(new Error('The debate grader did not return usable feedback. Try a shorter response.'), { status: 502 });
+      if (form.stream === true) {
+        // Same compact delta protocol as the serverless API: NDJSON frames,
+        // flushed as they are produced, instead of one blocking JSON blob.
+        const rubricHash = rubricHashFor([boardId || 'core-rubric', 'cwi', 'clash', 'weighing', 'stakeholders', 'v1']);
+        response.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'x-verdict-stream': 'rubric-delta-v1' });
+        for (const frame of gradingFrames(grade, { rubricHash, steps: 4 })) response.write(`${frame}\n`);
+        response.end();
+        return;
+      }
       return json(response, 200, { grade });
     }
     if (method === 'GET' && path === '/api/paper/list') {

@@ -5,3 +5,8 @@ export { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from './popove
 export { Tooltip, TooltipContent, TooltipProvider, TooltipRoot, TooltipTrigger } from './tooltip';
 export { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from './table';
 export { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from './command';
+export { Progress } from './progress';
+export { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from './card';
+export { Alert, AlertTitle, AlertDescription, type AlertTone } from './alert';
+export { ScrollArea } from './scroll-area';
+export { ToastProvider, useToast, type ToastInput, type ToastTone } from './toast';

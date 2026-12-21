@@ -61,6 +61,46 @@ test('appeals require a session', async () => {
   assert.equal(state.status, 401);
 });
 
+test('the grading route streams compact NDJSON frames when the runtime can write', async () => {
+  const chunks: string[] = [];
+  const state = { status: 0, headers: {} as Record<string, string>, body: undefined as unknown };
+  const response = {
+    status(code: number) { state.status = code; return response; },
+    json(value: unknown) { state.body = value; },
+    setHeader(name: string, value: string) { state.headers[name] = value; },
+    write(chunk: string) { chunks.push(chunk); return true; },
+    end() {},
+  };
+  await handleRequest({
+    method: 'POST', url: '/api/debate/grade', headers: {},
+    body: {
+      motion: 'This House would fund rural clinics',
+      response: 'Because rural patients travel further, access falls; even if costs rise, the benefit outweighs the fee.',
+      stream: true,
+    },
+  }, response, {});
+  assert.equal(state.status, 200);
+  assert.match(state.headers['content-type'], /application\/x-ndjson/);
+  assert.equal(state.headers['x-verdict-stream'], 'rubric-delta-v1');
+  const frames = chunks.join('').trim().split('\n').map(line => JSON.parse(line) as { type: string; delta?: unknown });
+  assert.equal(frames[0].type, 'meta');
+  assert.equal(frames.at(-1)?.type, 'done');
+  const updates = frames.filter(frame => frame.type === 'update');
+  assert.ok(updates.length >= 2, 'the rubric arrives as several deltas');
+  assert.ok(updates.every(frame => frame.delta && !('criteria' in (frame as Record<string, unknown>))), 'deltas never resend the full rubric');
+
+  // A runtime without a writer falls back to one JSON document.
+  const fallback = await call({
+    method: 'POST', url: '/api/debate/grade', body: {
+      motion: 'This House would fund rural clinics',
+      response: 'Because rural patients travel further, access falls; even if costs rise, the benefit outweighs the fee.',
+      stream: true,
+    },
+  }, {});
+  assert.equal(fallback.status, 200);
+  assert.ok((fallback.body as { grade: unknown }).grade);
+});
+
 test('keyless AI routes answer with structured offline content, never 503', async () => {
   const motions = await call({ method: 'POST', url: '/api/motion/generate', body: { seed: 'school life', preferences: { categories: ['Education'], challenge: 'stretch' } } }, {});
   assert.equal(motions.status, 200);

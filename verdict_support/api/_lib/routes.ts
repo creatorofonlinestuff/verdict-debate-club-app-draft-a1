@@ -4,9 +4,10 @@ import { canManageTarget, hasPermission, normalizeAdminRole, parsePermissions, S
 import { synthesizeMotionSet } from '../../shared/motion-synthesis.mjs';
 import { appealAllowance, evaluateGuestCap, normalizeAppealDecision, normalizeGuestCap, offlineAppealDecision } from '../../shared/guest-guard.js';
 import {
-  bearerToken, clientIp, envValue, errorJson, json, limitRequest, matchRoute,
+  bearerToken, clientIp, envValue, errorJson, json, limitRequest, matchRoute, streamJsonLines,
   type ApiRequest, type ApiResponse, type Env,
 } from './core.js';
+import { BoundedGradeCache, gradingCacheKey, gradingFrames, isGrade, rubricHashFor, type Grade } from './grading.js';
 import {
   adminContextFor, guestStateFor, readCloudConfig, serviceClient, userClient, verifyToken,
   type AuthUser, type CloudConfig,
@@ -24,6 +25,10 @@ const MIGRATED_ROUTES = [
   '/api/health', '/api/boards', '/api/admin/*', '/api/guest/*', '/api/appeal', '/api/engines/*',
   '/api/coach', '/api/motion/generate', '/api/tests/draft', '/api/debate/grade',
 ];
+
+// Warm-instance cache: SHA-256(normalisedArgument + rubricHash) -> grade. A
+// re-submission costs no model tokens; a cold instance simply recomputes.
+const gradeCache = new BoundedGradeCache({ maxEntries: 100, ttlMs: 10 * 60_000 });
 
 function notMigrated(response: ApiResponse): void {
   json(response, 503, { error: VOICE, code: 'route_not_migrated', migrated: MIGRATED_ROUTES });
@@ -515,20 +520,57 @@ async function motionGenerate(response: ApiResponse, request: ApiRequest, env: E
   json(response, 200, { motions, provider });
 }
 
+function emitGrade(
+  response: ApiResponse,
+  grade: Grade,
+  options: { stream: boolean; rubricHash: string; provider?: string; offline?: boolean; cacheHit?: boolean; cachedMs?: number },
+): void {
+  const meta = {
+    ...(options.provider ? { provider: options.provider } : {}),
+    ...(options.offline ? { offline: true } : {}),
+    ...(options.cacheHit ? { cacheHit: true, cachedMs: options.cachedMs ?? 0 } : {}),
+  };
+  if (options.stream) {
+    const frames = gradingFrames(grade, { rubricHash: options.rubricHash, steps: 4 });
+    streamJsonLines(response, 200, frames, { grade, ...meta });
+    return;
+  }
+  json(response, 200, { grade, ...meta });
+}
+
 async function debateGrade(response: ApiResponse, request: ApiRequest, env: Env): Promise<void> {
   const form = bodyOf(request);
-  if (!configuredAiProviders(env).length) { json(response, 200, { grade: offlineGrade(form), offline: true }); return; }
+  const wantsStream = form.stream === true;
+  const motion = cleanText(form.motion, 300);
+  const responseText = cleanText(form.response, 12000);
+  const stance = form.stance === 'opposition' ? 'opposition' : 'proposition';
+  const boardId = cleanText(form.boardId, 80);
+  const rubricHash = rubricHashFor([boardId || 'core-rubric', 'cwi', 'clash', 'weighing', 'stakeholders', 'v1']);
+  const cacheKey = gradingCacheKey(`${motion}\n${stance}\n${responseText}`, rubricHash);
+  if (!configuredAiProviders(env).length) {
+    const grade = offlineGrade(form);
+    if (isGrade(grade)) emitGrade(response, grade, { stream: wantsStream, rubricHash, offline: true });
+    else errorJson(response, 500, 'The offline grader could not produce a rubric.');
+    return;
+  }
   const config = requireCloud(response, env);
   if (!config) return;
   const session = await requireActiveUser(response, request, config);
   if (!session) return;
   if (!limitRequest(`debate-grade:${session.user.id}`, 20, 60 * 60 * 1000)) { errorJson(response, 429, 'Too many grading requests. Try again later.'); return; }
-  const motion = cleanText(form.motion, 300);
-  const responseText = cleanText(form.response, 12000);
   if (motion.length < 5) { errorJson(response, 400, 'Give the motion (at least 5 characters).'); return; }
   if (responseText.length < 20) { errorJson(response, 400, 'Write at least a short argument before grading.'); return; }
-  const stance = form.stance === 'opposition' ? 'opposition' : 'proposition';
-  const boardId = cleanText(form.boardId, 80);
+
+  const cacheStarted = performance.now();
+  const cached = gradeCache.get(cacheKey);
+  if (cached) {
+    emitGrade(response, cached, {
+      stream: wantsStream, rubricHash, provider: 'cache', cacheHit: true,
+      cachedMs: Math.round((performance.now() - cacheStarted) * 100) / 100,
+    });
+    return;
+  }
+
   let boardLine = '';
   if (boardId) {
     const { data: board } = await session.client.from('boards').select('name,version,ai_directive').eq('id', boardId).maybeSingle();
@@ -547,7 +589,10 @@ async function debateGrade(response: ApiResponse, request: ApiRequest, env: Env)
     conversation: [`Motion: ${motion}`, `Learner’s side: ${stance}`, `Learner’s argument:\n${responseText}`].join('\n\n'),
     maxTokens: 1600,
   }, env);
-  json(response, 200, { grade: normalizeGrade(extractJsonObject(reply)), provider });
+  const grade = normalizeGrade(extractJsonObject(reply));
+  if (!grade || !isGrade(grade)) { errorJson(response, 502, 'The debate grader did not return usable feedback. Try a shorter response.'); return; }
+  gradeCache.set(cacheKey, grade);
+  emitGrade(response, grade, { stream: wantsStream, rubricHash, provider });
 }
 
 async function testDraft(response: ApiResponse, request: ApiRequest, env: Env): Promise<void> {
