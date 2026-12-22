@@ -1119,13 +1119,14 @@ function AuthPanel(props: AuthPanelProps) {
       </details>}
     </>}
 
-    {screen === 'login' && (guestEnabled || previewEnabled) && <div className="auth-quick-access">
+    {screen === 'login' && <div className="auth-quick-access">
       <p className="eyebrow">EXPLORE WITHOUT AN ACCOUNT</p>
       <div>
+        <a className="preview-entry sandbox-entry" href="/sandbox"><span className="preview-entry-icon">▶</span><span><b>Try Live Sandbox Round</b><small>Pre-flown debate, timer, POIs and 4-tab RFD - instantly</small></span><span className="preview-entry-arrow">↗</span></a>
         {guestEnabled && <button className="preview-entry guest-entry" type="button" onClick={onGuest} disabled={busy}><span className="preview-entry-icon">◌</span><span><b>Continue as guest</b><small>No email - progress stays on this device</small></span><span className="preview-entry-arrow">↗</span></button>}
         {previewEnabled && roleMode !== 'club_admin' && <button className="preview-entry" type="button" onClick={() => onPreview(roleMode)}><span className="preview-entry-icon">✦</span><span><b>Explore the {roleMode} workspace</b><small>A guided sample, no account needed</small></span><span className="preview-entry-arrow">↗</span></button>}
       </div>
-      {previewEnabled && <p className="preview-privacy-note">Sample activity stays in this browser and can be reset at any time.</p>}
+      <p className="preview-privacy-note">Sample activity stays in this browser and can be reset at any time.</p>
     </div>}
 
     {screen === 'login' && roleMode === 'mentor' && <p className="mentor-note">Mentor access is invitation-only. Contact your club organiser for an invitation code - or explore the mentor preview to see how feedback works.</p>}

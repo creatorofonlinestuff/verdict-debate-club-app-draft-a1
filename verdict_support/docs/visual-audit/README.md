@@ -156,3 +156,32 @@ Fixed during this pass:
   Mahalanobis distance; it now reports the share of panel influence retained
   after Huber weighting (68% in the audited panel, with the erratic judge
   flagged at weight 0.03).
+
+## Latest capture (AI coach, club rooms and the guest sandbox)
+
+Driven through the Playwright MCP browser against `localhost:5174` (the
+existing `:3000` server belongs to a different Papertrail app) and against
+`https://verdict-debate-lab.vercel.app`.
+
+| Route | 1440x900 | 390x844 | What was checked |
+| --- | --- | --- | --- |
+| `/` (sign-in) | pass | pass | Sandbox CTA visible next to the other quick entries; `scrollWidth === clientWidth` (390) |
+| `/sandbox` | pass | pass | Sample BP flow, counter-rebuttal, AI sparring, timer/POI, four-tab RFD drawer; `scrollWidth === clientWidth` (390); zero console errors |
+| `/sandbox` → RFD | pass | - | Drawer opens with Decision, Drops (1), Rubric and Next argument; Espresso (dark) and Parchment (light) captured |
+| `/club/JUPASS` | pass | pass | Two tabs joined the same room, one added a flow card and a judge ballot, the other received both live; `scrollWidth === clientWidth` (390) |
+| live `/` | pass | pass | Production login before this deploy; `scrollWidth === clientWidth` (390); zero console errors |
+
+Captures: `screens/login-sandbox-desktop-1440.png`,
+`login-sandbox-mobile-390.png`, `sandbox-desktop-1440.png`,
+`sandbox-mobile-390.png`, `sandbox-rfd-espresso-desktop-1440.png`,
+`club-room-desktop-1440.png`, `club-room-mobile-390.png`,
+`live-audit-login-1440.png`, `live-audit-login-390.png`.
+
+Notes:
+
+- The live login's Google button is enabled and labelled "via Supabase", so the
+  Supabase project now has Google OAuth configured (the earlier open item
+  reported it disabled). A full sign-in still needs a human Google account.
+- Figma MCP was not called in this pass: the Starter plan's MCP quota is
+  exhausted. The UI specs live in `docs/guest-sandbox.md`,
+  `docs/live-club-rooms.md` and `docs/debate-coach.md` instead.

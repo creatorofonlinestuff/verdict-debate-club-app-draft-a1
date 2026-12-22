@@ -15,6 +15,7 @@ import { appealAllowance, evaluateGuestCap, normalizeAppealDecision, normalizeGu
 import { SUB_ADMIN_PERMISSIONS, adminLevelFor, canManageTarget, hasPermission, normalizeAdminRole, parsePermissions } from './shared/rbac.js';
 import { DEFAULT_INTEGRITY_MODE, INTEGRITY_EVENTS, INTEGRITY_MODES, applyIntegrityEvent, integritySnapshot, parseIntegrityState, setIntegrityMode, unlockIntegrityState } from './shared/round-integrity.js';
 import { gradingFrames, rubricHashFor } from './shared/grading-frames.mjs';
+import { finishCoachTurn, prepareCoachTurn } from './shared/debate-coach.mjs';
 
 // server.mjs is the local development server (SQLite + Vite middleware). On
 // Vercel the API runs from /api (serverless/routes.ts) against Supabase, so
@@ -1918,6 +1919,23 @@ async function handleApi(request, response) {
       });
       if (!reply) throw Object.assign(new Error('The coach did not return a response. Try a shorter prompt.'), { status: 502 });
       return json(response, 200, { reply });
+    }
+    if (method === 'POST' && path === '/api/debate-coach') {
+      limitRate(request, 'debate-coach', 40, 60 * 60 * 1000);
+      const prepared = prepareCoachTurn(await body(request));
+      if (!prepared.ok) throw Object.assign(new Error(prepared.error), { status: 400 });
+      if (!configuredProviders().length) return json(response, 200, { ...prepared.fallback, offline: true, provider: 'deterministic' });
+      // Anonymous sandbox turns stay deterministic: a try-it round must never
+      // burn model tokens or bypass the signed-in rate limit.
+      const coachUser = await authenticateAiUser(request).catch(() => null);
+      if (!coachUser) return json(response, 200, { ...prepared.fallback, offline: true, provider: 'deterministic', sandbox: true });
+      requireRole(coachUser, ['student']);
+      try {
+        const reply = await askModel({ ...prepared.prompt, task: 'debate-coach', actor: coachUser.id, unavailableMessage: 'The debate coach could not reach its service.' });
+        return json(response, 200, finishCoachTurn(prepared.input, reply, 'AI'));
+      } catch {
+        return json(response, 200, { ...prepared.fallback, offline: true, degraded: true, provider: 'deterministic' });
+      }
     }
     if (method === 'POST' && path === '/api/motion/generate') {
       limitRate(request, 'motion-generate', 24, 60 * 60 * 1000);

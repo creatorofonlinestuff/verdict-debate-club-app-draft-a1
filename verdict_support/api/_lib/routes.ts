@@ -14,6 +14,7 @@ import {
 } from './supabase.js';
 import { callEngine } from './engines.js';
 import { askAi, configuredAiProviders, extractJsonObject } from './ai.js';
+import { finishCoachTurn, prepareCoachTurn } from '../../shared/debate-coach.mjs';
 
 // Serverless equivalent of the local server's core routes. Every handler
 // validates the cheap things first (method, token shape, payload) before doing
@@ -23,7 +24,7 @@ import { askAi, configuredAiProviders, extractJsonObject } from './ai.js';
 const VOICE = 'This API route is not available in this deployment yet. Run the local server for it.';
 const MIGRATED_ROUTES = [
   '/api/health', '/api/boards', '/api/admin/*', '/api/guest/*', '/api/appeal', '/api/engines/*',
-  '/api/coach', '/api/motion/generate', '/api/tests/draft', '/api/debate/grade',
+  '/api/coach', '/api/debate-coach', '/api/motion/generate', '/api/tests/draft', '/api/debate/grade',
 ];
 
 // Warm-instance cache: SHA-256(normalisedArgument + rubricHash) -> grade. A
@@ -660,6 +661,40 @@ async function coach(response: ApiResponse, request: ApiRequest, env: Env): Prom
   json(response, 200, { reply, provider });
 }
 
+/**
+ * Flow-grounded coaching: sparring, a surgical rebuttal, or a hybrid RFD.
+ * Signed-in learners get the multi-provider model; anonymous sandbox visitors
+ * get the deterministic engine so a try-it round costs no model tokens.
+ */
+async function debateCoach(response: ApiResponse, request: ApiRequest, env: Env): Promise<void> {
+  const prepared = prepareCoachTurn(bodyOf(request));
+  if (!prepared.ok) { errorJson(response, 400, prepared.error); return; }
+  if (!configuredAiProviders(env).length) {
+    json(response, 200, { ...prepared.fallback, offline: true, provider: 'deterministic' });
+    return;
+  }
+  const config = readCloudConfig(env);
+  const token = bearerToken(request);
+  if (!config || !token) {
+    if (!limitRequest(`debate-coach-sandbox:${clientIp(request)}`, 20, 60 * 60 * 1000)) {
+      errorJson(response, 429, 'Too many sandbox requests. Try again later.');
+      return;
+    }
+    json(response, 200, { ...prepared.fallback, offline: true, provider: 'deterministic', sandbox: true });
+    return;
+  }
+  const session = await requireActiveUser(response, request, config);
+  if (!session) return;
+  if (!limitRequest(`debate-coach:${session.user.id}`, 40, 60 * 60 * 1000)) { errorJson(response, 429, 'Too many coaching requests. Try again later.'); return; }
+  try {
+    const { reply, provider } = await askAi(prepared.prompt, env);
+    json(response, 200, finishCoachTurn(prepared.input, reply, provider));
+  } catch {
+    // Every provider failed: keep the round moving with the deterministic coach.
+    json(response, 200, { ...prepared.fallback, offline: true, degraded: true, provider: 'deterministic' });
+  }
+}
+
 /** Entry point used by the Vercel catch-all function. */
 export async function handleRequest(request: ApiRequest, response: ApiResponse, env: Env = process.env as Env): Promise<void> {
   const match = matchRoute(request.method ?? 'GET', request.url ?? '/');
@@ -681,6 +716,7 @@ export async function handleRequest(request: ApiRequest, response: ApiResponse, 
     case 'engines-ballot': return enginesBallot(response, request, env);
     case 'coach-status': return coachStatus(response, env);
     case 'coach': return coach(response, request, env);
+    case 'debate-coach': return debateCoach(response, request, env);
     case 'motion-generate': return motionGenerate(response, request, env);
     case 'debate-grade': return debateGrade(response, request, env);
     case 'test-draft': return testDraft(response, request, env);
