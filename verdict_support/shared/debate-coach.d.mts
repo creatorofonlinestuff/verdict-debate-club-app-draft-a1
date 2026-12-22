@@ -34,6 +34,8 @@ export const DEBATE_COACH_MODES: readonly CoachMode[];
 export const DEBATE_COACH_SCHEMA: number;
 export const SPEAKER_SCORE_BOUNDS: Readonly<Record<'bp' | 'wsdc' | 'pf' | 'ld', Readonly<CoachScoreBounds>>>;
 
+export function sanitizeCoachText(value: unknown, max?: number): string;
+export function formatGuidance(formatId: unknown): string;
 export function normalizeCoachFormat(value: unknown): 'bp' | 'wsdc' | 'pf' | 'ld';
 export function speakerScoreBounds(formatId: unknown): Readonly<CoachScoreBounds>;
 export function clampSpeakerScore(points: unknown, formatId?: unknown): number;

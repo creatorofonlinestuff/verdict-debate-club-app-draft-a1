@@ -54,6 +54,33 @@ Anonymous sandbox requests (no bearer token) always receive the deterministic
 reply with `sandbox: true`: a try-it round must not spend model tokens or bypass
 the signed-in rate limit (40 requests/hour per user, 20/hour per IP sandbox).
 
+## Observability
+
+Every successful response carries safe, non-sensitive headers:
+
+| Header | Meaning |
+| --- | --- |
+| `X-Verdict-Coach-Mode` | `sparring`, `rebuttal` or `rfd` |
+| `X-Verdict-Coach-Provider` | surviving provider name, `deterministic` or `cache` |
+| `X-Verdict-Citations-Pruned` | number of unknown node citations the grounding filter removed |
+
+## Hardening
+
+- All learner/model text passes `sanitizeCoachText`: control characters and
+  null bytes become spaces, HTML tags are removed, `javascript:` / `data:` /
+  `vbscript:` schemes are neutralised, and every field is length-bounded.
+- Each upstream provider aborts after **4.5 s** (`AbortSignal.timeout`), not the
+  whole function budget. A rolling circuit breaker opens after a provider
+  failure and bypasses it for 30 s, so a five-provider outage falls through to
+  the deterministic coach in under 500 ms once tripped.
+- Format paradigms are injected into both the prompt and the deterministic
+  fallback: BP extension originality and diagonal engagement, WSDC role
+  fulfilment / POI engagement / holistic balance, PF and LD framework clash,
+  turn versus mitigation, and four-dimension weighing.
+- The 120-case adversarial suite asserts that prompt injections, fake node
+  ids, XSS payloads, null bytes, truncated JSON and 50 KB flows never move the
+  deterministic winner, drop list or score bounds.
+
 ## Tests
 
 `tests/debate-coach.test.ts` covers node sanitisation, request validation,

@@ -8,7 +8,35 @@ import { envValue, type Env } from './core.js';
 export type AiRequest = { systemInstruction: string; conversation: string; maxTokens?: number };
 export type AiProvider = { name: string; model: string; ask: (request: AiRequest, env: Env) => Promise<string> };
 
-const AI_TIMEOUT_MS = 12_000;
+// One upstream gets 4.5s, not the whole function budget: five dead providers
+// must not stack into a 22s wait before the deterministic coach answers.
+const AI_TIMEOUT_MS = 4_500;
+const BREAKER_THRESHOLD = 1;
+const BREAKER_OPEN_MS = 30_000;
+
+type Breaker = { failures: number; openUntil: number };
+const breakers = new Map<string, Breaker>();
+
+/** Test hook: clear every open circuit. */
+export function resetCircuitBreakers(): void {
+  breakers.clear();
+}
+
+export function circuitBreakerState(now = Date.now()): Record<string, { failures: number; openUntil: number; open: boolean }> {
+  return Object.fromEntries([...breakers.entries()].map(([name, breaker]) => [name, { ...breaker, open: breaker.openUntil > now }]));
+}
+
+const circuitOpen = (name: string, now = Date.now()): boolean => (breakers.get(name)?.openUntil ?? 0) > now;
+
+function recordProviderFailure(name: string): void {
+  const breaker = breakers.get(name) ?? { failures: 0, openUntil: 0 };
+  const failures = breaker.failures + 1;
+  breakers.set(name, { failures, openUntil: failures >= BREAKER_THRESHOLD ? Date.now() + BREAKER_OPEN_MS : 0 });
+}
+
+function recordProviderSuccess(name: string): void {
+  breakers.delete(name);
+}
 
 async function callJson(url: string, init: RequestInit): Promise<Response> {
   const response = await fetch(url, { ...init, signal: AbortSignal.timeout(AI_TIMEOUT_MS) });
@@ -78,12 +106,15 @@ export async function askAi(request: AiRequest, env: Env): Promise<{ reply: stri
   }
   const failures: string[] = [];
   for (const provider of providers) {
+    if (circuitOpen(provider.name)) { failures.push(`${provider.name}: circuit open`); continue; }
     try {
       const reply = await provider.ask(request, env);
-      if (reply) return { reply, provider: provider.name };
+      if (reply) { recordProviderSuccess(provider.name); return { reply, provider: provider.name }; }
       failures.push(`${provider.name}: empty reply`);
+      recordProviderFailure(provider.name);
     } catch (error) {
       failures.push(`${provider.name}: ${error instanceof Error ? error.message.slice(0, 80) : 'error'}`);
+      recordProviderFailure(provider.name);
     }
   }
   throw Object.assign(new Error(`No AI provider returned a reply. ${failures.join('; ')}`), { status: 502 });

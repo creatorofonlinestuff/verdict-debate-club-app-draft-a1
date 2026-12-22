@@ -17,7 +17,20 @@ const FLOW_SIDES = new Set(['proposition', 'opposition', 'neutral']);
 const FLOW_KINDS = new Set(['argument', 'rebuttal', 'extension', 'poi', 'weighing']);
 const FLOW_STATUSES = new Set(['open', 'answered', 'dropped', 'extended']);
 
-const clean = (value, max) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+/**
+ * One text sanitiser for every model- or learner-supplied string: control
+ * characters and null bytes become spaces, HTML tags are removed, dangerous
+ * URI schemes are neutralised, and the result is bounded.
+ */
+export const sanitizeCoachText = (value, max = 4000) => String(value ?? '')
+  .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, ' ')
+  .replace(/<[^>]{0,300}>/g, ' ')
+  .replace(/\b(?:javascript|vbscript|data)\s*:/gi, 'blocked:')
+  .replace(/\s+/g, ' ')
+  .trim()
+  .slice(0, max);
+
+const clean = (value, max) => sanitizeCoachText(value, max);
 const round = value => Math.round(value * 1000) / 1000;
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
@@ -136,6 +149,15 @@ const flowBlock = input => input.nodes.length
   ? input.nodes.map(nodeLine).join('\n')
   : '(the flow is empty)';
 
+/** Format-specific paradigm rules shared by the prompt and the fallback. */
+export function formatGuidance(formatId) {
+  const format = normalizeCoachFormat(formatId);
+  if (format === 'bp') return 'BP paradigm: test extension originality (second-half teams must extend, never re-run first-half material) and diagonal engagement (OG answers CO, OO answers CG) before positional claims.';
+  if (format === 'wsdc') return 'WSDC paradigm: judge role fulfilment, POI engagement, and a holistic balance of style, strategy and content - not just argument count.';
+  if (format === 'pf') return 'Public Forum paradigm: clash on the framework, separate a turn (their impact proves us) from mitigation, and weigh on magnitude, probability, timeframe and reversibility.';
+  return 'Lincoln-Douglas paradigm: clash on value and criterion, name the framework burden, separate turn from mitigation, and weigh on magnitude, probability, timeframe and reversibility.';
+}
+
 /**
  * The prompt contract. The JSON shape differs per mode but the grounding rules
  * are identical, so a model cannot drift into generic debate advice.
@@ -150,6 +172,7 @@ export function buildCoachPrompt(input) {
     '4. If you give an illustrative example, write "illustrative example" and do not dress it up as evidence.',
     '5. If the flow lacks the material needed for a point, say what is missing instead of filling it in.',
     '6. Be specific to this motion and these nodes. No advice that would fit any debate.',
+    formatGuidance(input.formatId),
     input.mode === 'rfd'
       ? '7. You write prose only. The deterministic adjudicator owns the winner, the drop tracker and every speaker score; you cannot change them.'
       : '7. End with one concrete next action the learner can take in the next 60 seconds.',
@@ -404,6 +427,7 @@ export function deterministicRfd(input) {
     source: 'deterministic',
     mode: 'rfd',
     formatId: input.formatId,
+    formatCalibration: formatGuidance(input.formatId),
     winner,
     decisionMargin: margin,
     scores: { proposition: propScore, opposition: oppScore },
@@ -462,6 +486,7 @@ export function deterministicRebuttal(input) {
     mode: 'rebuttal',
     nodeId: focus.id,
     label: focus.label,
+    formatCalibration: formatGuidance(input.formatId),
     signpost: `On [${focus.label}] "${focus.claim.slice(0, 110)}":`,
     counterWarrant: `You are treating "${focus.claim.slice(0, 80)}" as if ${missing}. Even granting the claim, the mechanism from it to "${(focus.impact || 'the stated impact').slice(0, 80)}" needs a link you have not shown - and the burden of that link is on the speaker, not the answer.`,
     empiricalExample: `Illustrative example (not evidence): a ${stakeholders[0] ?? 'person affected'} experiences the policy through the weakest link first - the cost arrives before the promised benefit, so the impact is smaller and slower than the claim assumes.`,
@@ -518,6 +543,7 @@ export function deterministicSparring(input) {
     clashes,
     pois,
     droppedExploits,
+    formatCalibration: formatGuidance(input.formatId),
     nextMove: clashes.length ? `Answer [${clashes[0].label}] first: it is your highest-weight point and I am attacking its warrant.` : 'Add a flow point so we can spar on your actual argument.',
   };
 }
