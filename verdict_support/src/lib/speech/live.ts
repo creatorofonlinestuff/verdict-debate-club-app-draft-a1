@@ -51,22 +51,56 @@ export function startLiveSpeech(state: LiveSpeechState, nowMs: number): LiveSpee
   return { ...state, running: true, startedAtMs: state.startedAtMs ?? now, endedAtMs: null };
 }
 
-/** Append final text, replace interim text, and stamp every chunk. */
+/**
+ * Append final text, replace interim text, and stamp every chunk. A provider
+ * that re-emits the same final twice in a row (a known Web Speech quirk) is
+ * deduplicated inside a short window, so a rapid interim-to-final burst cannot
+ * double-count words or fillers.
+ */
 export function applySpeechResult(state: LiveSpeechState, update: SpeechResultUpdate, nowMs: number): LiveSpeechState {
   if (!state.running) return state;
   const now = Math.max(0, Math.round(nowMs));
   const finalText = String(update.finalText ?? '').replace(/\s+/g, ' ').trim();
   const interimText = String(update.interimText ?? '').replace(/\s+/g, ' ').trim().slice(0, 2_000);
   if (!finalText && interimText === state.interim) return state;
-  const chunks = finalText
+  const last = state.chunks.at(-1);
+  const duplicate = Boolean(finalText && last && last.text === finalText && now - last.atMs < 350);
+  const chunks = finalText && !duplicate
     ? [...state.chunks, { id: state.nextChunkId, text: finalText.slice(0, 4_000), atMs: now, final: true, speaker: state.speaker, segmentIndex: state.segmentIndex }]
     : state.chunks;
   return {
     ...state,
     chunks: chunks.slice(-500),
     interim: interimText,
-    nextChunkId: finalText ? state.nextChunkId + 1 : state.nextChunkId,
+    nextChunkId: finalText && !duplicate ? state.nextChunkId + 1 : state.nextChunkId,
   };
+}
+
+/**
+ * Resume after a `network` / `no-speech` disconnect: keep every accumulated
+ * chunk and the original start time, so elapsed time and WPM never reset.
+ */
+export function restartLiveSpeech(state: LiveSpeechState, nowMs: number): LiveSpeechState {
+  if (!state.chunks.length && state.startedAtMs === null) return startLiveSpeech(state, nowMs);
+  return { ...state, running: true, endedAtMs: null, interim: '' };
+}
+
+/** Exponential backoff with jitter for a recognition restart, capped at 8s. */
+export function speechRestartDelay(attempt: number, random: () => number = Math.random): number {
+  const base = Math.min(8_000, 250 * 2 ** Math.max(0, Math.min(5, Math.round(attempt))));
+  return Math.min(8_000, Math.round(base * (0.8 + Math.max(0, Math.min(1, random())) * 0.4)));
+}
+
+export type SpeechAvailability = 'ready' | 'permission-denied' | 'no-microphone' | 'unsupported';
+
+/** Degrade gracefully: denial or a missing API always leaves a manual path. */
+export function speechFallback(availability: SpeechAvailability): { canListen: boolean; mode: 'voice' | 'manual'; note: string } {
+  switch (availability) {
+    case 'ready': return { canListen: true, mode: 'voice', note: transcriptionSourceNote('browser') };
+    case 'permission-denied': return { canListen: false, mode: 'manual', note: 'Microphone access was denied. The timer and manual transcript still work - allow the mic in your browser settings to resume voice.' };
+    case 'no-microphone': return { canListen: false, mode: 'manual', note: 'No microphone was found. Type or paste your speech; pacing and fillers still calculate.' };
+    default: return { canListen: false, mode: 'manual', note: 'This browser has no Web Speech recognition. Type or paste the transcript.' };
+  }
 }
 
 export function stopLiveSpeech(state: LiveSpeechState, nowMs: number): LiveSpeechState {
