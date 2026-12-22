@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  CLUB_SCHEMA, clubTimerSnapshot, createClubRound, createRoomCode, createSeat, createSupabaseClubTransport,
-  drainClubEvents, loadClubRound, normalizeRoomCode, queueClubEvent, reconnectDelay, reduceClubEvent,
-  sanitizeClubState, saveClubRound, timerElapsed, type ClubEvent, type ClubMessage, type ClubRoundState,
+  CLUB_SCHEMA, applyClubOperation, clubTimerSnapshot, consumeRateLimit, createClubRound, createLocalClubTransport,
+  createRoomCode, createSeat, createSupabaseClubTransport, drainClubEvents, drainClubOperations, isRoomExpired,
+  loadClubRound, normalizeRoomCode, parsePanelMessage, pruneExpiredRooms, queueClubEvent, queueClubOperation,
+  reconnectDelay, redactClubStateFor, reduceClubEvent, roomCapacity, sanitizeClubState, saveClubRound, timerElapsed,
+  type ClubEvent, type ClubMessage, type ClubOperation, type ClubPanelBallot, type ClubRoundState,
 } from '../src/lib/liveClub.ts';
 import { ResilientStorage, type StorageLike } from '../src/lib/resilientStorage.ts';
 
@@ -151,6 +153,146 @@ test('the Supabase transport queues sends until subscribed and unsubscribes on c
   assert.equal(tracked, true);
   transport.close();
   assert.equal(unsubscribed, true);
+});
+
+const operation = (overrides: Partial<ClubOperation> = {}): ClubOperation => ({
+  opId: 'op-1', clientId: 'seat-host', seq: 1, lamport: 2,
+  event: { type: 'motion', motion: 'A motion changed by operation' }, ...overrides,
+});
+
+test('operations are deduplicated and stale seq/lamport packets are rejected', () => {
+  let state = round();
+  const first = applyClubOperation(state, operation());
+  assert.equal(first.applied, true);
+  assert.equal(first.state.motion, 'A motion changed by operation');
+  assert.ok(first.state.seenOps.includes('op-1'));
+  state = first.state;
+
+  assert.equal(applyClubOperation(state, operation()).reason, 'duplicate');
+  assert.equal(applyClubOperation(state, operation({ opId: 'op-2', seq: 1, lamport: 9 })).reason, 'stale-seq');
+  assert.equal(applyClubOperation(state, operation({ opId: 'op-3', seq: 3, lamport: 1, event: { type: 'motion', motion: 'An older motion write' } })).reason, 'stale-lamport');
+  const newer = applyClubOperation(state, operation({ opId: 'op-4', seq: 4, lamport: 10, event: { type: 'phase', phase: 'live' } }));
+  assert.equal(newer.applied, true);
+  assert.equal(newer.state.phase, 'live');
+});
+
+test('a replayed opId cannot duplicate a flow node after an outbox drain', () => {
+  let state = round();
+  const node = { id: 'flow-op', side: 'proposition' as const, kind: 'argument' as const, claim: 'A durable point', warrant: 'Because it is queued', impact: 'Nothing is lost', status: 'open' as const, segmentIndex: 0, authorSeatId: 'seat-host', createdAtMs: 1 };
+  const op = operation({ opId: 'flow-op-1', seq: 1, lamport: 2, event: { type: 'flow-add', node } });
+  state = applyClubOperation(state, op).state;
+  const replay = applyClubOperation(state, op);
+  assert.equal(replay.applied, false);
+  assert.equal(replay.state.flow.length, 1);
+});
+
+test('spectators cannot mutate flow, POIs, the timer or ballots', () => {
+  let state = round();
+  state = apply(state, { type: 'join', seat: createSeat({ id: 'seat-spec', name: 'Sam', role: 'spectator' }) }, 'seat-spec');
+  state = apply(state, { type: 'phase', phase: 'live' });
+  const before = state;
+  assert.equal(apply(state, { type: 'flow-add', node: { id: 'f1', side: 'proposition', kind: 'argument', claim: 'Spectator point', warrant: '', impact: '', status: 'open', segmentIndex: 0, authorSeatId: 'seat-spec', createdAtMs: 1 } }, 'seat-spec'), before);
+  assert.equal(apply(state, { type: 'poi-offer', poi: { id: 'p1', fromSeatId: 'seat-spec', fromLabel: 'Sam', toSegmentIndex: 0, status: 'pending', offeredAtMs: 1, resolvedAtMs: null } }, 'seat-spec'), before);
+  assert.equal(apply(state, { type: 'timer', action: 'start', atMs: 1 }, 'seat-spec'), before);
+  assert.equal(apply(state, { type: 'ballot', ballot: { id: 'b1', judgeSeatId: 'seat-spec', judgeLabel: 'Sam', winner: 'proposition', margin: 1, rfd: 'x', speakerScores: [], updatedAtMs: 1 } }, 'seat-spec'), before);
+});
+
+test('wing ballots stay off the shared state; only the chair can release', () => {
+  let state = round();
+  state = apply(state, { type: 'join', seat: createSeat({ id: 'seat-wing', name: 'Wing', role: 'wing' }) }, 'seat-wing');
+  const ballot = { id: 'b-wing', judgeSeatId: 'seat-wing', judgeLabel: 'Wing', winner: 'opposition' as const, margin: 2, rfd: 'Private draft', speakerScores: [], updatedAtMs: 1 };
+  assert.equal(apply(state, { type: 'ballot', ballot }, 'seat-wing'), state);
+  const chairRelease = apply(state, { type: 'ballot-release', ballot: { ...ballot, judgeLabel: 'Chair' } }, 'seat-host');
+  assert.equal(chairRelease.ballots.length, 1);
+  assert.equal(chairRelease.ballots[0].released, true);
+
+  const panel: ClubPanelBallot = { ...ballot, status: 'submitted', submittedBy: 'seat-wing' };
+  const message = parsePanelMessage({ kind: 'panel-ballot', roomCode: 'ABC234', senderId: 'seat-wing', ballot: panel, sentAtMs: 1 }, 'ABC234');
+  assert.ok(message);
+  assert.equal(message.ballot.rfd, 'Private draft');
+  assert.equal(parsePanelMessage({ kind: 'panel-ballot', roomCode: 'OTHER1', ballot: panel }, 'ABC234'), null);
+
+  const leaked = { ...state, ballots: [{ ...ballot, released: false }] };
+  assert.equal(redactClubStateFor(leaked, 'prop').ballots.length, 0);
+  assert.equal(redactClubStateFor(leaked, 'spectator').ballots.length, 0);
+  assert.equal(redactClubStateFor(leaked, 'chair').ballots.length, 1);
+});
+
+test('seat caps follow the format', () => {
+  assert.equal(roomCapacity('bp').speakers, 8);
+  assert.equal(roomCapacity('wsdc').speakers, 6);
+  assert.equal(roomCapacity('pf').speakers, 4);
+  assert.equal(roomCapacity('ld').speakers, 2);
+  let state = createClubRound({ roomCode: 'ABC234', motion: 'Cap test motion', formatId: 'ld', host: host() });
+  state = apply(state, { type: 'join', seat: createSeat({ id: 'seat-opp', name: 'Opp', role: 'opp' }) }, 'seat-opp');
+  const third = apply(state, { type: 'join', seat: createSeat({ id: 'seat-third', name: 'Third', role: 'prop' }) }, 'seat-third');
+  assert.equal(third, state, 'a third LD speaker is over the cap');
+  const judge = apply(state, { type: 'join', seat: createSeat({ id: 'seat-judge', name: 'Judge', role: 'chair' }) }, 'seat-judge');
+  assert.equal(judge.participants.length, 3);
+});
+
+test('inactive rooms expire and are pruned from storage', () => {
+  const storage = memoryStorage();
+  const state = { ...round(), lastActivityMs: 1_000, updatedAtMs: 1_000 };
+  saveClubRound(state, storage);
+  assert.equal(isRoomExpired(state, 1_000 + 5 * 60 * 60 * 1000), true);
+  assert.equal(loadClubRound('ABC234', storage), null, 'an expired room is removed on read');
+
+  saveClubRound(state, storage);
+  const removed = pruneExpiredRooms(storage, 1_000 + 5 * 60 * 60 * 1000);
+  assert.deepEqual(removed, ['ABC234']);
+  assert.equal(loadClubRound('ABC234', storage), null);
+});
+
+test('room create/join rate limiting is a sliding window', () => {
+  let bucket = null;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const result = consumeRateLimit(bucket, 5, 60_000, 1_000);
+    assert.equal(result.allowed, true);
+    bucket = result.bucket;
+  }
+  const blocked = consumeRateLimit(bucket, 5, 60_000, 1_500);
+  assert.equal(blocked.allowed, false);
+  assert.ok(blocked.retryAfterMs > 0);
+  assert.equal(consumeRateLimit(blocked.bucket, 5, 60_000, 61_500).allowed, true);
+});
+
+test('queuing the same operation twice drains it exactly once', async () => {
+  const storage = memoryStorage();
+  const op = operation({ opId: 'op-dedupe' });
+  queueClubOperation('ABC234', op, storage);
+  queueClubOperation('ABC234', op, storage);
+  const sent: string[] = [];
+  const result = await drainClubOperations(async (operation, code) => { sent.push(`${code}:${operation.opId}`); return true; }, storage);
+  assert.deepEqual(result, { sent: 1, failed: 0, remaining: 0 });
+  assert.deepEqual(sent, ['ABC234:op-dedupe']);
+});
+
+test('panel ballots travel on the judge-only channel, never the room feed', () => {
+  const sent: { channel: string; payload: unknown }[] = [];
+  const handlers: Record<string, ((payload: unknown) => void)[]> = {};
+  const makeChannel = (name: string) => {
+    const channel = {
+      on(_type: string, filter: Record<string, unknown>, callback: (payload: unknown) => void) { (handlers[`${name}:${String(filter.event)}`] ??= []).push(callback); return channel; },
+      subscribe(callback?: (status: string) => void) { callback?.('SUBSCRIBED'); return channel; },
+      send(payload: unknown) { sent.push({ channel: name, payload }); return Promise.resolve(); },
+      unsubscribe() { return Promise.resolve(); },
+      presenceState() { return {}; },
+      track() { return Promise.resolve(); },
+    };
+    return channel;
+  };
+  const received: ClubPanelBallot[] = [];
+  const transport = createSupabaseClubTransport({ channel: makeChannel }, 'PANEL2', () => {}, () => {}, 'seat-chair', { panel: true, onPanel: message => received.push(message.ballot) });
+  const ballot: ClubPanelBallot = { id: 'p-1', judgeSeatId: 'seat-wing', judgeLabel: 'Wing', winner: 'opposition', margin: 1, rfd: 'Private', speakerScores: [], updatedAtMs: 1, status: 'submitted', submittedBy: 'seat-wing' };
+  transport.sendPanel?.({ kind: 'panel-ballot', roomCode: 'PANEL2', senderId: 'seat-wing', ballot, sentAtMs: 1 });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].channel, 'club-room:PANEL2:panel');
+  assert.equal(sent.some(entry => entry.channel === 'club-room:PANEL2'), false, 'the room feed carries no ballot');
+  handlers['club-room:PANEL2:panel:club-panel']?.[0]?.({ payload: { kind: 'panel-ballot', roomCode: 'PANEL2', senderId: 'seat-wing', ballot, sentAtMs: 2 } });
+  assert.equal(received.length, 1);
+  assert.equal(received[0].rfd, 'Private');
+  transport.close();
 });
 
 test('room state persists and queued events drain when the transport returns', async () => {

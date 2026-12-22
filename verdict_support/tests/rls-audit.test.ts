@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 // or an owner-only realtime feed.
 const here = path.dirname(fileURLToPath(import.meta.url));
 const sql = readFileSync(path.resolve(here, '../supabase/migrations/202612220001_debate_live_suite.sql'), 'utf8');
+const security = readFileSync(path.resolve(here, '../supabase/migrations/202612230002_club_security_and_ballot_sealing.sql'), 'utf8');
 
 test('access helpers are security definer with a pinned search path', () => {
   for (const name of ['is_club_member', 'is_club_admin', 'can_view_round', 'can_manage_round', 'is_round_judge', 'is_round_speaker', 'can_contribute_round']) {
@@ -66,4 +67,61 @@ test('realtime publishes the live tables so RLS can filter subscribers', () => {
   for (const table of ['debate_rounds', 'flow_nodes', 'poi_events', 'round_ballots', 'prep_room_locks', 'speech_telemetry']) {
     assert.match(sql, new RegExp(`array\\[[^\\]]*'${table}'`), `${table} is not in the realtime publication list`);
   }
+});
+
+test('sealed club ballots are readable only by their judge, the chair, or after release', () => {
+  assert.match(security, /create table if not exists public\.club_ballots/);
+  assert.match(security, /alter table public\.club_ballots enable row level security/);
+  const policy = security.match(/create policy "Read sealed club ballots"[\s\S]*?;/)?.[0] ?? '';
+  assert.ok(policy);
+  assert.match(policy, /judge_id = auth\.uid\(\)/);
+  assert.match(policy, /public\.is_round_chair\(round_id\)/);
+  assert.match(policy, /ballot_released and public\.can_view_round\(round_id\)/);
+  assert.match(security, /create policy "Judges submit own club ballots"[\s\S]{0,300}public\.is_round_judge\(round_id\)/);
+  assert.match(security, /create policy "Judges edit own draft ballots"[\s\S]{0,240}not ballot_released/);
+  assert.match(security, /create policy "Chair releases panel ballots"[\s\S]{0,240}public\.is_round_chair\(round_id\)/);
+  // No delete policy at all: ballots are evidence.
+  assert.doesNotMatch(security, /create policy [^\n]* on public\.club_ballots[\s\S]{0,100}for delete/);
+});
+
+test('the ballot guard makes release chair-only, one-way and audit-visible', () => {
+  assert.match(security, /create trigger club_ballots_guard[\s\S]{0,180}protect_club_ballot/);
+  assert.match(security, /Only the chair can release a ballot/);
+  assert.match(security, /Released club ballots are immutable/);
+  assert.match(security, /The chair may only release a judge ballot, not rewrite it/);
+  assert.match(security, /Ballot release cannot be reversed/);
+  assert.match(security, /new\.ballot_released = false/);
+  assert.match(security, /'BALLOT_SUBMITTED'/);
+  assert.match(security, /'BALLOT_RELEASED'/);
+  assert.match(security, /create trigger club_ballots_audit[\s\S]{0,140}audit_club_ballot/);
+});
+
+test('sealed ballots are never added to the realtime publication', () => {
+  assert.doesNotMatch(security, /alter publication supabase_realtime[\s\S]{0,120}club_ballots/);
+  assert.doesNotMatch(security, /add table public\.club_ballots/);
+  assert.doesNotMatch(security, /array\[[^\]]*'club_ballots'/);
+});
+
+test('seat caps and one-seat-per-user are enforced in Postgres', () => {
+  assert.match(security, /create unique index if not exists round_participants_one_seat_per_user[\s\S]{0,180}round_id, user_id/);
+  assert.match(security, /create trigger round_participants_capacity[\s\S]{0,160}enforce_round_seat_capacity/);
+  assert.match(security, /when 'bp' then 8 when 'wsdc' then 6 when 'pf' then 4 when 'ld' then 2/);
+  assert.match(security, /judges >= 5/);
+  assert.match(security, /observers >= 10/);
+});
+
+test('spectators cannot insert flow nodes at the database layer', () => {
+  const policy = security.match(/create policy "Participants add flow"[\s\S]*?;/)?.[0] ?? '';
+  assert.ok(policy);
+  assert.match(policy, /on public\.debate_flow_nodes/);
+  assert.match(policy, /public\.is_round_contributor\(round_id\)/);
+  assert.match(security, /p\.role in \('speaker', 'judge', 'coach'\)/);
+});
+
+test('the audit ledger is append-only and manager-readable', () => {
+  assert.match(security, /create table if not exists public\.debate_audit_events/);
+  assert.match(security, /action text not null check \(action in \([\s\S]{0,300}'SEAT_OVERRIDDEN'[\s\S]{0,300}'TIMER_DISPUTE'/);
+  assert.match(security, /create policy "Managers read debate audit"[\s\S]{0,200}public\.can_manage_round\(round_id\) or public\.is_round_chair\(round_id\)/);
+  assert.doesNotMatch(security, /create policy [^\n]* on public\.debate_audit_events[\s\S]{0,80}for (update|delete)/);
+  assert.match(security, /grant select, insert on public\.debate_audit_events to authenticated/);
 });

@@ -11,6 +11,27 @@ import { ResilientStorage, type StorageLike } from './resilientStorage';
 export const CLUB_SCHEMA = 1;
 export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 export const ROOM_CODE_LENGTH = 6;
+export const ROOM_TTL_MS = 4 * 60 * 60 * 1000;
+export const MAX_SEEN_OPS = 500;
+
+/** Speaker / judge / spectator caps per format. A format never grows past these. */
+export const FORMAT_CAPACITY = Object.freeze({
+  bp: Object.freeze({ speakers: 8, judges: 5, spectators: 10 }),
+  wsdc: Object.freeze({ speakers: 6, judges: 5, spectators: 10 }),
+  pf: Object.freeze({ speakers: 4, judges: 5, spectators: 10 }),
+  ld: Object.freeze({ speakers: 2, judges: 5, spectators: 10 }),
+});
+
+export function roomCapacity(formatId: ClubFormatId = 'bp') {
+  const caps = FORMAT_CAPACITY[formatId] ?? FORMAT_CAPACITY.bp;
+  return { ...caps, total: caps.speakers + caps.judges + caps.spectators };
+}
+
+export function seatBucket(role: ClubRole): 'speakers' | 'judges' | 'spectators' {
+  if (role === 'prop' || role === 'opp') return 'speakers';
+  if (role === 'chair' || role === 'wing') return 'judges';
+  return 'spectators';
+}
 export const CLUB_ROLES = [
   { id: 'prop', label: 'Proposition speaker', side: 'proposition' },
   { id: 'opp', label: 'Opposition speaker', side: 'opposition' },
@@ -73,6 +94,10 @@ export type ClubBallot = {
   rfd: string;
   speakerScores: { segmentIndex: number; speaker: string; points: number; scale: string }[];
   updatedAtMs: number;
+  /** Ballots in shared state are always released; drafts never leave the panel channel. */
+  released?: boolean;
+  releasedAtMs?: number | null;
+  authorRole?: ClubRole;
 };
 
 export type ClubRoundState = {
@@ -86,10 +111,25 @@ export type ClubRoundState = {
   timer: ClubTimer;
   pois: ClubPoi[];
   flow: ClubFlowNode[];
+  /** Released ballots only - see the panel channel for drafts. */
   ballots: ClubBallot[];
   revision: number;
   updatedAtMs: number;
+  /** Lamport clock and applied-op ledger for causal ordering. */
+  lamport: number;
+  seenOps: string[];
+  clocks: Record<string, { lamport: number; clientId: string }>;
+  clientSeqs: Record<string, number>;
+  createdAtMs: number;
+  lastActivityMs: number;
 };
+
+/** One causally ordered mutation. `seq` is per client, `lamport` orders across clients. */
+export type ClubOperation = { opId: string; clientId: string; seq: number; lamport: number; event: ClubEvent };
+export type ClubOpResult = { state: ClubRoundState; applied: boolean; reason: string };
+
+export type ClubPanelBallot = ClubBallot & { status: 'draft' | 'submitted'; submittedBy: string };
+export type ClubPanelMessage = { kind: 'panel-ballot'; roomCode: string; senderId: string; ballot: ClubPanelBallot; sentAtMs: number };
 
 export type ClubEvent =
   | { type: 'join'; seat: ClubSeat }
@@ -104,10 +144,12 @@ export type ClubEvent =
   | { type: 'flow-add'; node: ClubFlowNode }
   | { type: 'flow-status'; id: string; status: ClubFlowNode['status'] }
   | { type: 'flow-remove'; id: string }
-  | { type: 'ballot'; ballot: ClubBallot };
+  | { type: 'ballot'; ballot: ClubBallot }
+  | { type: 'ballot-release'; ballot: ClubBallot };
 
 export type ClubMessage =
   | { schema: number; roomCode: string; kind: 'event'; senderId: string; event: ClubEvent; sentAtMs: number }
+  | { schema: number; roomCode: string; kind: 'operation'; senderId: string; operation: ClubOperation; sentAtMs: number }
   | { schema: number; roomCode: string; kind: 'snapshot'; senderId: string; state: ClubRoundState; sentAtMs: number };
 
 const clean = (value: unknown, max: number): string => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -168,6 +210,12 @@ export function createClubRound(input: { roomCode: string; motion: string; forma
     ballots: [],
     revision: 1,
     updatedAtMs: Date.now(),
+    lamport: 1,
+    seenOps: [],
+    clocks: {},
+    clientSeqs: {},
+    createdAtMs: Date.now(),
+    lastActivityMs: Date.now(),
   };
 }
 
@@ -204,18 +252,53 @@ const canManage = (state: ClubRoundState, actorId: string): boolean => actorId =
 export function reduceClubEvent(state: ClubRoundState, event: ClubEvent, actorId: string): ClubRoundState {
   if (!state || state.schema !== CLUB_SCHEMA || !event || typeof event !== 'object') return state;
   const next = { ...state, participants: [...state.participants], pois: [...state.pois], flow: [...state.flow], ballots: [...state.ballots], timer: { ...state.timer } };
-  const bump = () => { next.revision = state.revision + 1; next.updatedAtMs = Math.max(Date.now(), state.updatedAtMs + 1); return next; };
+  const bump = () => {
+    next.revision = state.revision + 1;
+    next.updatedAtMs = Math.max(Date.now(), state.updatedAtMs + 1);
+    next.lastActivityMs = next.updatedAtMs;
+    return next;
+  };
+  const roleOf = (id: string) => next.participants.find(entry => entry.id === id)?.role ?? null;
+  const isBench = (id: string) => ['prop', 'opp', 'chair', 'wing'].includes(roleOf(id) ?? '');
+  const isSpeaker = (id: string) => ['prop', 'opp'].includes(roleOf(id) ?? '');
+  const isChair = (id: string) => id === state.hostSeatId || roleOf(id) === 'chair';
+  const ballotEntry = (ballot: ClubBallot, released: boolean): ClubBallot => ({
+    ...ballot,
+    id: clean(ballot.id, 60) || `ballot-${actorId}`,
+    judgeSeatId: actorId,
+    judgeLabel: clean(ballot.judgeLabel, 60) || seatById(state, actorId)?.name || 'Judge',
+    margin: Number.isFinite(ballot.margin) ? Math.max(0, Math.round(ballot.margin * 1000) / 1000) : 0,
+    rfd: clean(ballot.rfd, 4000),
+    speakerScores: Array.isArray(ballot.speakerScores) ? ballot.speakerScores.slice(0, 20).map((score: ClubBallot['speakerScores'][number]) => ({
+      segmentIndex: clamp(Math.round(Number(score.segmentIndex) || 0), 0, 40),
+      speaker: clean(score.speaker, 80),
+      points: clamp(Math.round(Number(score.points) || 0), 0, 100),
+      scale: clean(score.scale, 20),
+    })) : [],
+    updatedAtMs: Math.max(0, Number(ballot.updatedAtMs) || Date.now()),
+    released,
+    releasedAtMs: released ? Date.now() : null,
+    authorRole: roleOf(actorId) ?? 'spectator',
+  });
   switch (event.type) {
     case 'join': {
       const seat = event.seat;
       if (!seat || typeof seat.id !== 'string' || seat.id.length > 60) return state;
       const existing = next.participants.findIndex(entry => entry.id === seat.id);
-      if (existing >= 0) next.participants[existing] = { ...next.participants[existing], ...seat, lastSeenAtMs: Math.max(next.participants[existing].lastSeenAtMs, seat.lastSeenAtMs) };
-      else next.participants.push({ ...seat, name: clean(seat.name, 40) || 'Debater' });
+      if (existing >= 0) {
+        next.participants[existing] = { ...next.participants[existing], ...seat, lastSeenAtMs: Math.max(next.participants[existing].lastSeenAtMs, seat.lastSeenAtMs) };
+      } else {
+        const bucket = seatBucket(seat.role);
+        const capacity = roomCapacity(next.formatId);
+        const used = next.participants.filter(entry => seatBucket(entry.role) === bucket).length;
+        if (used >= capacity[bucket]) return state;
+        next.participants.push({ ...seat, name: clean(seat.name, 40) || 'Debater' });
+      }
       return bump();
     }
     case 'leave': {
       if (!next.participants.some(seat => seat.id === event.seatId)) return state;
+      if (actorId !== event.seatId && !canManage(state, actorId)) return state;
       next.participants = next.participants.filter(seat => seat.id !== event.seatId);
       return bump();
     }
@@ -223,6 +306,12 @@ export function reduceClubEvent(state: ClubRoundState, event: ClubEvent, actorId
       if (!CLUB_ROLES.some(entry => entry.id === event.role)) return state;
       const index = next.participants.findIndex(seat => seat.id === event.seatId);
       if (index < 0) return state;
+      if (actorId !== event.seatId && !canManage(state, actorId)) return state;
+      if (state.phase !== 'lobby' && !canManage(state, actorId)) return state;
+      const bucket = seatBucket(event.role);
+      const capacity = roomCapacity(next.formatId);
+      const used = next.participants.filter(entry => entry.id !== event.seatId && seatBucket(entry.role) === bucket).length;
+      if (used >= capacity[bucket]) return state;
       next.participants[index] = { ...next.participants[index], role: event.role, side: roleSide(event.role) };
       return bump();
     }
@@ -267,7 +356,7 @@ export function reduceClubEvent(state: ClubRoundState, event: ClubEvent, actorId
     }
     case 'poi-offer': {
       const poi = event.poi;
-      if (!poi || state.phase !== 'live' || !seatById(state, actorId)) return state;
+      if (!poi || state.phase !== 'live' || !isSpeaker(actorId)) return state;
       if (next.pois.filter(entry => entry.status === 'pending').length >= 2) return state;
       if (next.pois.some(entry => entry.status === 'pending' && entry.fromSeatId === poi.fromSeatId)) return state;
       const entry: ClubPoi = {
@@ -283,6 +372,7 @@ export function reduceClubEvent(state: ClubRoundState, event: ClubEvent, actorId
       return bump();
     }
     case 'poi-resolve': {
+      if (!canManage(state, actorId) && !isSpeaker(actorId)) return state;
       if (!['accepted', 'declined', 'withdrawn', 'expired'].includes(event.status)) return state;
       const index = next.pois.findIndex(poi => poi.id === event.id && poi.status === 'pending');
       if (index < 0) return state;
@@ -291,7 +381,7 @@ export function reduceClubEvent(state: ClubRoundState, event: ClubEvent, actorId
     }
     case 'flow-add': {
       const node = event.node;
-      if (!node || !seatById(state, actorId)) return state;
+      if (!node || !isBench(actorId)) return state;
       const claim = clean(node.claim, 400);
       if (claim.length < 3 || next.flow.length >= 200) return state;
       next.flow = [...next.flow, {
@@ -306,44 +396,105 @@ export function reduceClubEvent(state: ClubRoundState, event: ClubEvent, actorId
       return bump();
     }
     case 'flow-status': {
-      if (!seatById(state, actorId)) return state;
+      if (!isBench(actorId)) return state;
       const index = next.flow.findIndex(node => node.id === event.id);
       if (index < 0 || !['open', 'answered', 'dropped', 'extended'].includes(event.status)) return state;
       next.flow[index] = { ...next.flow[index], status: event.status };
       return bump();
     }
     case 'flow-remove': {
-      if (!seatById(state, actorId)) return state;
+      if (!isBench(actorId)) return state;
       const filtered = next.flow.filter(node => node.id !== event.id);
       if (filtered.length === next.flow.length) return state;
       next.flow = filtered;
       return bump();
     }
-    case 'ballot': {
-      if (!canManage(state, actorId) && seatById(state, actorId)?.role !== 'chair') return state;
+    case 'ballot':
+    case 'ballot-release': {
+      // Shared ballots are always released, and only the chair (or host) may
+      // release. A wing judge drafts on the private panel channel instead.
+      if (!isChair(actorId)) return state;
       const ballot = event.ballot;
       if (!ballot || !['proposition', 'opposition', 'tie'].includes(ballot.winner)) return state;
-      const entry: ClubBallot = {
-        ...ballot,
-        id: clean(ballot.id, 60) || `ballot-${actorId}`,
-        judgeSeatId: actorId,
-        judgeLabel: clean(ballot.judgeLabel, 60) || seatById(state, actorId)?.name || 'Judge',
-        margin: Number.isFinite(ballot.margin) ? Math.max(0, Math.round(ballot.margin * 1000) / 1000) : 0,
-        rfd: clean(ballot.rfd, 4000),
-        speakerScores: Array.isArray(ballot.speakerScores) ? ballot.speakerScores.slice(0, 20).map(score => ({
-          segmentIndex: clamp(Math.round(Number(score.segmentIndex) || 0), 0, 40),
-          speaker: clean(score.speaker, 80),
-          points: clamp(Math.round(Number(score.points) || 0), 0, 100),
-          scale: clean(score.scale, 20),
-        })) : [],
-        updatedAtMs: Math.max(0, Number(ballot.updatedAtMs) || Date.now()),
-      };
+      const entry = ballotEntry(ballot, true);
       next.ballots = [...next.ballots.filter(existing => existing.judgeSeatId !== actorId), entry].slice(-12);
       return bump();
     }
     default:
       return state;
   }
+}
+
+const operationKey = (event: ClubEvent, clientId: string): string => {
+  switch (event.type) {
+    case 'flow-add': return `flow:add:${event.node?.id ?? ''}`;
+    case 'flow-status':
+    case 'flow-remove': return `flow:${event.id}`;
+    case 'timer': return 'timer';
+    case 'poi-offer': return `poi:${event.poi?.id ?? ''}`;
+    case 'poi-resolve': return `poi:${event.id}`;
+    case 'ballot':
+    case 'ballot-release': return `ballot:${clientId}`;
+    case 'motion': return 'room:motion';
+    case 'format': return 'room:format';
+    case 'phase': return 'room:phase';
+    case 'role': return `role:${event.seatId}`;
+    case 'join':
+    case 'leave': return `seat:${event.type === 'join' ? event.seat?.id : event.seatId}`;
+    default: return '';
+  }
+};
+
+/**
+ * Apply one causally ordered operation. Stale or replayed packets are rejected
+ * before the reducer runs:
+ *  - a repeated opId is a duplicate (outbox drain can resend),
+ *  - a seq not newer than that client's last seq is out of order,
+ *  - a Lamport clock older than the key's last writer loses the LWW race,
+ *  - a POI status transition out of a terminal state is monotonic-invalid.
+ */
+export function applyClubOperation(state: ClubRoundState, operation: ClubOperation): ClubOpResult {
+  if (!state || state.schema !== CLUB_SCHEMA) return { state, applied: false, reason: 'invalid-state' };
+  const opId = clean(operation?.opId, 80);
+  const clientId = clean(operation?.clientId, 60);
+  const lamport = Math.round(Number(operation?.lamport));
+  const seq = Math.round(Number(operation?.seq));
+  if (!opId || !clientId || !Number.isFinite(lamport) || !Number.isFinite(seq) || !operation.event) return { state, applied: false, reason: 'malformed-operation' };
+  const event = operation.event;
+  if (state.seenOps.includes(opId)) return { state, applied: false, reason: 'duplicate' };
+  if (seq <= (state.clientSeqs[clientId] ?? 0)) return { state, applied: false, reason: 'stale-seq' };
+  if (event.type !== 'join' && !state.participants.some(seat => seat.id === clientId)) return { state, applied: false, reason: 'unknown-seat' };
+  if (event.type === 'poi-resolve') {
+    const poi = state.pois.find(entry => entry.id === event.id);
+    if (!poi) return { state, applied: false, reason: 'unknown-poi' };
+    if (poi.status !== 'pending' && poi.status !== event.status) return { state, applied: false, reason: 'poi-terminal' };
+  }
+  const key = operationKey(event, clientId);
+  const current = key ? state.clocks[key] : undefined;
+  if (current && (lamport < current.lamport || (lamport === current.lamport && clientId < current.clientId))) {
+    return { state, applied: false, reason: 'stale-lamport' };
+  }
+  const reduced = reduceClubEvent(state, event, clientId);
+  if (reduced === state) return { state, applied: false, reason: 'rejected-by-reducer' };
+  const next: ClubRoundState = {
+    ...reduced,
+    lamport: Math.max(state.lamport, lamport),
+    seenOps: [...state.seenOps, opId].slice(-MAX_SEEN_OPS),
+    clocks: key ? { ...state.clocks, [key]: { lamport, clientId } } : state.clocks,
+    clientSeqs: { ...state.clientSeqs, [clientId]: seq },
+  };
+  return { state: next, applied: true, reason: '' };
+}
+
+/**
+ * Defence in depth for anything rendered in a debater or spectator context:
+ * unreleased legacy ballots are stripped even if a malformed snapshot smuggled
+ * them into shared state. Wing drafts live only on the panel channel.
+ */
+export function redactClubStateFor(state: ClubRoundState, viewerRole: ClubRole): ClubRoundState {
+  const panel = viewerRole === 'chair' || viewerRole === 'wing';
+  if (panel) return state;
+  return { ...state, ballots: state.ballots.filter(ballot => ballot.released !== false) };
 }
 
 /** Validate a state that arrived from storage or the network. */
@@ -402,7 +553,34 @@ export function sanitizeClubState(raw: unknown): ClubRoundState | null {
     }).filter(ballot => ballot.id),
     revision: Math.max(1, Math.round(Number(value.revision) || 1)),
     updatedAtMs: Math.max(0, Number(value.updatedAtMs) || 0),
+    lamport: Math.max(0, Math.round(Number(value.lamport) || 0)),
+    seenOps: (Array.isArray(value.seenOps) ? value.seenOps : []).slice(-MAX_SEEN_OPS).map(entry => clean(entry, 80)).filter(Boolean),
+    clocks: value.clocks && typeof value.clocks === 'object'
+      ? Object.fromEntries(Object.entries(value.clocks).slice(0, 300).flatMap(([key, clock]) => {
+        if (!clock || typeof clock !== 'object') return [];
+        return [[clean(key, 100), { lamport: Math.max(0, Math.round(Number(clock.lamport) || 0)), clientId: clean(clock.clientId, 60) }]];
+      }))
+      : {},
+    clientSeqs: value.clientSeqs && typeof value.clientSeqs === 'object'
+      ? Object.fromEntries(Object.entries(value.clientSeqs).slice(0, 100).map(([key, seq]) => [clean(key, 60), Math.max(0, Math.round(Number(seq) || 0))]))
+      : {},
+    createdAtMs: Math.max(0, Number(value.createdAtMs) || Number(value.updatedAtMs) || 0),
+    lastActivityMs: Math.max(0, Number(value.lastActivityMs) || Number(value.updatedAtMs) || 0),
   };
+}
+
+/** An inactive room expires after ROOM_TTL_MS; callers prune before joining. */
+export function isRoomExpired(state: ClubRoundState, nowMs = Date.now()): boolean {
+  return nowMs - Math.max(state.lastActivityMs, state.updatedAtMs) > ROOM_TTL_MS;
+}
+
+export type RateBucket = { count: number; resetAtMs: number };
+
+/** Sliding-window token bucket used for room creation and join attempts. */
+export function consumeRateLimit(bucket: RateBucket | null, limit: number, windowMs: number, nowMs = Date.now()): { allowed: boolean; bucket: RateBucket; retryAfterMs: number } {
+  const current = bucket && bucket.resetAtMs > nowMs ? bucket : { count: 0, resetAtMs: nowMs + windowMs };
+  if (current.count >= limit) return { allowed: false, bucket: current, retryAfterMs: Math.max(0, current.resetAtMs - nowMs) };
+  return { allowed: true, bucket: { count: current.count + 1, resetAtMs: current.resetAtMs }, retryAfterMs: 0 };
 }
 
 /** Exponential backoff with jitter, capped at 15 seconds. */
@@ -422,7 +600,22 @@ export function saveClubRound(state: ClubRoundState, storageOverride?: StorageLi
 export function loadClubRound(roomCode: string, storageOverride?: StorageLike | null): ClubRoundState | null {
   const code = normalizeRoomCode(roomCode);
   if (!code) return null;
-  return sanitizeClubState(clubStorage(storageOverride).read<unknown>(`room:${code}`, null).data);
+  const storage = clubStorage(storageOverride);
+  const state = sanitizeClubState(storage.read<unknown>(`room:${code}`, null).data);
+  if (state && isRoomExpired(state)) { storage.remove(`room:${code}`); return null; }
+  return state;
+}
+
+/** Drop every inactive room from local storage; returns the removed codes. */
+export function pruneExpiredRooms(storageOverride?: StorageLike | null, nowMs = Date.now()): string[] {
+  const storage = clubStorage(storageOverride);
+  const removed: string[] = [];
+  for (const key of storage.keys()) {
+    if (!key.startsWith('room:')) continue;
+    const state = sanitizeClubState(storage.read<unknown>(key, null).data);
+    if (state && isRoomExpired(state, nowMs)) { storage.remove(key); removed.push(state.roomCode); }
+  }
+  return removed;
 }
 
 /** Queue an event while the transport is down; drain it on reconnect. */
@@ -443,17 +636,79 @@ export async function drainClubEvents(send: (event: ClubEvent, roomCode: string)
   return { sent: result.sent, failed: result.failed, remaining: result.remaining };
 }
 
+/**
+ * Queue a whole operation, not just its event: the opId survives the round
+ * trip, so a resend after reconnect is deduplicated by the reducer instead of
+ * duplicating a flow card.
+ */
+export function queueClubOperation(roomCode: string, operation: ClubOperation, storageOverride?: StorageLike | null): void {
+  const code = normalizeRoomCode(roomCode);
+  if (!code || !operation?.opId) return;
+  clubStorage(storageOverride).queueOutbox('club-operation', { roomCode: code, operation }, `club-${code}-${operation.opId}`);
+}
+
+export async function drainClubOperations(send: (operation: ClubOperation, roomCode: string) => Promise<boolean>, storageOverride?: StorageLike | null): Promise<{ sent: number; failed: number; remaining: number }> {
+  const storage = clubStorage(storageOverride);
+  const result = await storage.drainOutbox(async task => {
+    if (task.kind !== 'club-operation') return true;
+    const payload = task.payload as { roomCode?: string; operation?: ClubOperation };
+    if (!payload?.roomCode || !payload.operation) return true;
+    return send(payload.operation, payload.roomCode);
+  });
+  return { sent: result.sent, failed: result.failed, remaining: result.remaining };
+}
+
 // ---- Transports --------------------------------------------------------------
 
 export type ClubTransportStatus = 'connecting' | 'connected' | 'offline';
 export type ClubTransport = {
   kind: 'local' | 'supabase';
   send(message: ClubMessage): void;
+  /** Judge-only channel: ballots here never touch the main room feed. */
+  sendPanel?(message: ClubPanelMessage): void;
   close(): void;
   status(): ClubTransportStatus;
 };
 
-const messageKey = (message: ClubMessage): string => `${message.kind}-${message.sentAtMs}-${message.senderId}-${message.kind === 'event' ? message.event.type : message.state.revision}`;
+export type ClubTransportOptions = {
+  panel?: boolean;
+  onPanel?: (message: ClubPanelMessage) => void;
+};
+
+/** Validate a private panel ballot before it can be stored or released. */
+export function sanitizePanelBallot(raw: unknown): ClubPanelBallot | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const value = raw as Partial<ClubPanelBallot>;
+  if (!['proposition', 'opposition', 'tie'].includes(String(value.winner))) return null;
+  return {
+    id: clean(value.id, 60) || 'panel-ballot',
+    judgeSeatId: clean(value.judgeSeatId, 60),
+    judgeLabel: clean(value.judgeLabel, 60) || 'Judge',
+    winner: value.winner as ClubBallot['winner'],
+    margin: Number.isFinite(Number(value.margin)) ? Math.max(0, Math.round(Number(value.margin) * 1000) / 1000) : 0,
+    rfd: clean(value.rfd, 4000),
+    speakerScores: (Array.isArray(value.speakerScores) ? value.speakerScores : []).slice(0, 20).map(score => ({
+      segmentIndex: clamp(Math.round(Number(score.segmentIndex) || 0), 0, 40),
+      speaker: clean(score.speaker, 80),
+      points: clamp(Math.round(Number(score.points) || 0), 0, 100),
+      scale: clean(score.scale, 20),
+    })),
+    updatedAtMs: Math.max(0, Number(value.updatedAtMs) || Date.now()),
+    status: value.status === 'submitted' ? 'submitted' : 'draft',
+    submittedBy: clean(value.submittedBy, 60),
+  };
+}
+
+export function parsePanelMessage(raw: unknown, roomCode: string): ClubPanelMessage | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const value = raw as Partial<ClubPanelMessage>;
+  if (value.kind !== 'panel-ballot' || normalizeRoomCode(value.roomCode) !== roomCode || !value.senderId) return null;
+  const ballot = sanitizePanelBallot(value.ballot);
+  if (!ballot) return null;
+  return { kind: 'panel-ballot', roomCode, senderId: String(value.senderId), ballot, sentAtMs: Number(value.sentAtMs) || Date.now() };
+}
+
+const messageKey = (message: ClubMessage): string => `${message.kind}-${message.sentAtMs}-${message.senderId}-${message.kind === 'event' ? message.event.type : message.kind === 'operation' ? message.operation.opId : message.state.revision}`;
 
 const parseMessage = (raw: unknown, roomCode: string): ClubMessage | null => {
   if (!raw || typeof raw !== 'object') return null;
@@ -466,6 +721,13 @@ const parseMessage = (raw: unknown, roomCode: string): ClubMessage | null => {
   if (value.kind === 'event' && value.event && typeof value.event.type === 'string') {
     return { schema: CLUB_SCHEMA, roomCode, kind: 'event', senderId: String(value.senderId), event: value.event, sentAtMs: Number(value.sentAtMs) || Date.now() };
   }
+  if (value.kind === 'operation' && value.operation && typeof value.operation === 'object') {
+    const operation = value.operation as ClubOperation;
+    // A client may only act as its own seat.
+    if (operation.clientId !== value.senderId) return null;
+    if (!clean(operation.opId, 80) || !Number.isFinite(Number(operation.seq)) || !Number.isFinite(Number(operation.lamport)) || !operation.event) return null;
+    return { schema: CLUB_SCHEMA, roomCode, kind: 'operation', senderId: String(value.senderId), operation, sentAtMs: Number(value.sentAtMs) || Date.now() };
+  }
   return null;
 };
 
@@ -474,7 +736,7 @@ const parseMessage = (raw: unknown, roomCode: string): ClubMessage | null => {
  * storage-event fallback. Tests run the reducer directly; this keeps the room
  * alive in a browser that has no Supabase session.
  */
-export function createLocalClubTransport(roomCode: string, onMessage: (message: ClubMessage) => void): ClubTransport {
+export function createLocalClubTransport(roomCode: string, onMessage: (message: ClubMessage) => void, options: ClubTransportOptions = {}): ClubTransport {
   const code = normalizeRoomCode(roomCode);
   const seen = new Set<string>();
   const deliver = (raw: unknown) => {
@@ -488,11 +750,25 @@ export function createLocalClubTransport(roomCode: string, onMessage: (message: 
   };
   let channel: BroadcastChannel | null = null;
   try { channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(`verdict-club:${code}`) : null; } catch { channel = null; }
+  // Node's BroadcastChannel keeps the event loop alive; browsers have no unref.
+  (channel as (BroadcastChannel & { unref?: () => void }) | null)?.unref?.();
   const onChannel = (event: MessageEvent) => deliver(event.data);
   if (channel) channel.addEventListener('message', onChannel);
   const wireKey = `verdict-club:${code}:wire`;
   const onStorage = (event: StorageEvent) => { if (event.key === wireKey && event.newValue) { try { deliver(JSON.parse(event.newValue)); } catch { /* ignore */ } } };
   if (typeof window !== 'undefined') window.addEventListener('storage', onStorage);
+  // Judge-only side channel. Debaters and spectators never open it, so a wing
+  // draft physically never reaches their tab.
+  let panelChannel: BroadcastChannel | null = null;
+  const onPanel = (event: MessageEvent) => {
+    const message = parsePanelMessage(event.data, code);
+    if (message) options.onPanel?.(message);
+  };
+  if (options.panel) {
+    try { panelChannel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(`verdict-club:${code}:panel`) : null; } catch { panelChannel = null; }
+    (panelChannel as (BroadcastChannel & { unref?: () => void }) | null)?.unref?.();
+    if (panelChannel) panelChannel.addEventListener('message', onPanel);
+  }
   return {
     kind: 'local',
     send(message) {
@@ -501,8 +777,12 @@ export function createLocalClubTransport(roomCode: string, onMessage: (message: 
       try { localStorage.setItem(wireKey, JSON.stringify(envelope)); } catch { /* blocked */ }
       deliver(envelope);
     },
+    sendPanel(message) {
+      try { panelChannel?.postMessage({ ...message, roomCode: code }); } catch { /* closed */ }
+    },
     close() {
       if (channel) { channel.removeEventListener('message', onChannel); channel.close(); channel = null; }
+      if (panelChannel) { panelChannel.removeEventListener('message', onPanel); panelChannel.close(); panelChannel = null; }
       if (typeof window !== 'undefined') window.removeEventListener('storage', onStorage);
     },
     status: () => 'connected',
@@ -524,12 +804,32 @@ type RealtimeClientLike = { channel(name: string, options?: Record<string, unkno
  * close(); callers run that in their effect cleanup so a navigation cannot
  * leave a socket subscribed.
  */
-export function createSupabaseClubTransport(client: RealtimeClientLike, roomCode: string, onMessage: (message: ClubMessage) => void, onStatus: (status: ClubTransportStatus, presenceCount?: number) => void, senderId: string): ClubTransport {
+export function createSupabaseClubTransport(client: RealtimeClientLike, roomCode: string, onMessage: (message: ClubMessage) => void, onStatus: (status: ClubTransportStatus, presenceCount?: number) => void, senderId: string, options: ClubTransportOptions = {}): ClubTransport {
   const code = normalizeRoomCode(roomCode);
   let status: ClubTransportStatus = 'connecting';
   let ready = false;
+  let panelReady = false;
   const pending: ClubMessage[] = [];
+  const panelPending: ClubPanelMessage[] = [];
   const channel = client.channel(`club-room:${code}`, { config: { broadcast: { self: false }, presence: { key: senderId } } });
+  const panelChannel = options.panel
+    ? client.channel(`club-room:${code}:panel`, { config: { broadcast: { self: false }, presence: { key: senderId } } })
+    : null;
+  if (panelChannel) {
+    panelChannel
+      .on('broadcast', { event: 'club-panel' }, payload => {
+        const raw = payload && typeof payload === 'object' ? (payload as { payload?: unknown }).payload : null;
+        const message = parsePanelMessage(raw, code);
+        if (message) options.onPanel?.(message);
+      })
+      .subscribe(nextStatus => {
+        if (nextStatus !== 'SUBSCRIBED') return;
+        panelReady = true;
+        for (const message of panelPending.splice(0)) {
+          void panelChannel.send({ type: 'broadcast', event: 'club-panel', payload: { ...message, roomCode: code } }).catch(() => {});
+        }
+      });
+  }
   const wire = (message: ClubMessage) => {
     void channel.send({ type: 'broadcast', event: 'club-message', payload: { ...message, schema: CLUB_SCHEMA, roomCode: code } }).catch(() => { status = 'offline'; });
   };
@@ -557,7 +857,15 @@ export function createSupabaseClubTransport(client: RealtimeClientLike, roomCode
       if (!ready) { pending.push(message); return; }
       wire(message);
     },
-    close() { void channel.unsubscribe(); },
+    sendPanel(message) {
+      if (!panelChannel) return;
+      if (!panelReady) { panelPending.push(message); return; }
+      void panelChannel.send({ type: 'broadcast', event: 'club-panel', payload: { ...message, roomCode: code } }).catch(() => {});
+    },
+    close() {
+      void channel.unsubscribe();
+      if (panelChannel) void panelChannel.unsubscribe();
+    },
     status: () => status,
   };
 }

@@ -57,6 +57,49 @@ connected, `dispatch` calls `queueClubEvent` instead; `drainClubEvents` replays
 the queued events through the same `ResilientStorage` outbox when the channel
 returns. Reconnect backoff is exponential with jitter, capped at 15 seconds.
 
+## Causal ordering and idempotency
+
+Every mutation is a `ClubOperation`: `{ opId, clientId, seq, lamport, event }`.
+`applyClubOperation` rejects a packet before the reducer runs when:
+
+- the `opId` is already in the bounded `seenOps` ledger (outbox replay),
+- `seq` is not newer than that client's last sequence (out-of-order packet),
+- the Lamport clock loses the per-key LWW race `(lamport, clientId)` (a
+  reconnecting client cannot clobber a newer flow card, timer action or ballot),
+- a POI transition tries to leave a terminal state
+  (`OFFERED -> ACCEPTED | DECLINED -> COMPLETED`).
+
+The outbox stores the whole operation, so draining it after a reconnect is
+deduplicated rather than duplicating flow cards or double-counting POIs.
+
+## Ballot privacy
+
+- Judge drafts live only in `club_ballots` (Postgres RLS) and on the
+  `club-room:<code>:panel` broadcast channel. Debaters and spectators never
+  subscribe to that channel, so a wing draft physically never reaches their tab.
+- Only the chair or host can put a ballot into shared room state (`ballot` /
+  `ballot-release`). Released ballots are immutable and audited.
+- `redactClubStateFor` strips any unreleased legacy ballot from non-panel views
+  as defence in depth.
+
+## Capacity, expiry and abuse limits
+
+- Speakers/judges/spectators per format: BP 8/5/10, WSDC 6/5/10, PF 4/5/10,
+  LD 2/5/10. Over-cap joins are rejected by both the reducer and a Postgres
+  trigger.
+- A room expires after four hours without activity; `loadClubRound` removes an
+  expired room and `pruneExpiredRooms` sweeps local storage.
+- Room creation (5/min) and join attempts (20/min) are token-bucketed in the
+  browser, and the test-session endpoint is rate-limited server-side.
+
+## Swiss tabulation
+
+`shared/tabulation-engine.mjs` powers the in-room tab panel: Swiss
+power-pairing (exact min-cost pairing for two-team formats, bracket grouping for
+BP), strict tie-breakers (points, adjusted speaks, raw speaks, head-to-head,
+margin, seed, team id), and fold-seeded break brackets. `ClubTabulation.tsx`
+records ranks and speaker points per room and persists the tournament locally.
+
 ## UI spec (Figma MCP skipped: Starter quota exhausted)
 
 - Header: brand, room code chip with copy, transport badge

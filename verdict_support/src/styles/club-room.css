@@ -174,6 +174,19 @@
 
 .club-room-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--vs-space-2); }
 
+/* Swiss tabulation inside the club room */
+.club-tabulation { display: grid; gap: var(--vs-space-3); }
+.club-tab-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--vs-space-2); }
+.club-tab-pairing { display: grid; gap: var(--vs-space-2); }
+.club-tab-pairing article { display: grid; gap: var(--vs-space-1); padding: var(--vs-space-3); border: 1px solid var(--line); border-radius: var(--vs-radius-md); background: var(--field); overflow-x: auto; }
+.club-tab-pairing table, .club-tab-standings table { width: 100%; border-collapse: collapse; font-size: var(--vs-text-sm); }
+.club-tab-pairing th, .club-tab-pairing td, .club-tab-standings th, .club-tab-standings td { padding: 0.35rem 0.45rem; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
+.club-tab-pairing td select, .club-tab-pairing td input { width: 100%; max-width: 6rem; padding: 0.2rem 0.3rem; border: 1px solid var(--line); border-radius: var(--vs-radius-xs); background: var(--surface); color: var(--ink); font: inherit; }
+.club-tab-standings { overflow-x: auto; }
+.club-tab-break-grid { display: flex; flex-wrap: wrap; gap: var(--vs-space-2); }
+.club-tab-break-grid span { padding: 0.3rem 0.6rem; border: 1px solid var(--line); border-radius: var(--vs-radius-pill); background: var(--surface-raised); font-size: var(--vs-text-sm); }
+.club-tab-break-grid b { color: var(--brand); }
+
 @media (max-width: 980px) {
   .club-landing, .club-lobby, .club-console { grid-template-columns: minmax(0, 1fr); }
 }

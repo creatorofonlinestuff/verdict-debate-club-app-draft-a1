@@ -3,13 +3,15 @@ import { supabase } from '../lib/supabase';
 import { buildBallot, type Ballot } from '../lib/adjudicator/ballot';
 import type { FlowCard } from '../lib/flow';
 import {
-  CLUB_ROLES, CLUB_SCHEMA, clubTimerSnapshot, createClubRound, createLocalClubTransport, createRoomCode,
-  createSeat, createSupabaseClubTransport, drainClubEvents, loadClubRound, normalizeRoomCode, queueClubEvent,
-  reduceClubEvent, saveClubRound,
-  type ClubEvent, type ClubFlowNode, type ClubFormatId, type ClubMessage, type ClubRole,
-  type ClubRoundState, type ClubSeat, type ClubTransport, type ClubTransportStatus,
+  CLUB_ROLES, CLUB_SCHEMA, applyClubOperation, clubTimerSnapshot, consumeRateLimit, createClubRound,
+  createLocalClubTransport, createRoomCode, createSeat, createSupabaseClubTransport, drainClubOperations,
+  loadClubRound, normalizeRoomCode, pruneExpiredRooms, queueClubOperation, reduceClubEvent, saveClubRound,
+  type ClubEvent, type ClubFlowNode, type ClubFormatId, type ClubMessage, type ClubOperation,
+  type ClubPanelBallot, type ClubPanelMessage, type ClubRole, type ClubRoundState, type ClubSeat, type ClubTransport,
+  type ClubTransportStatus,
 } from '../lib/liveClub';
 import { RfdDrawer } from './RfdDrawer';
+import { ClubTabulation } from './ClubTabulation';
 import { Badge } from './ui';
 
 const FORMATS: { id: ClubFormatId; label: string }[] = [
@@ -66,11 +68,18 @@ export function ClubRoom() {
   const [copied, setCopied] = useState(false);
   const [composer, setComposer] = useState({ claim: '', warrant: '', impact: '', side: 'proposition' as ClubFlowNode['side'], kind: 'argument' as ClubFlowNode['kind'] });
   const [ballot, setBallot] = useState<Ballot | null>(null);
+  const [panelDrafts, setPanelDrafts] = useState<Record<string, ClubPanelBallot>>({});
   const roundRef = useRef(round);
   const transportRef = useRef<ClubTransport | null>(null);
+  const opRef = useRef({ seq: 0, lamport: 1 });
+
+  const mySeat = round?.participants.find(entry => entry.id === seat.id) ?? null;
+  const isPanel = mySeat?.role === 'chair' || mySeat?.role === 'wing';
+  const isChair = mySeat?.role === 'chair' || round?.hostSeatId === seat.id;
 
   useEffect(() => { roundRef.current = round; }, [round]);
   useEffect(() => { persistSeat(seat); }, [seat]);
+  useEffect(() => { pruneExpiredRooms(); }, []);
 
   useEffect(() => {
     if (!supabase) return;
@@ -91,7 +100,8 @@ export function ClubRoom() {
   }, [round?.timer.running]);
 
   // One channel per active round. The cleanup unsubscribes, so navigating away
-  // can never leave a socket or a BroadcastChannel listener behind.
+  // can never leave a socket or a BroadcastChannel listener behind. Judges open
+  // one extra panel channel; debaters and spectators never do.
   useEffect(() => {
     if (!round) return;
     const roomCode = round.roomCode;
@@ -107,6 +117,15 @@ export function ClubRoom() {
         }
         return;
       }
+      if (message.kind === 'operation') {
+        const result = applyClubOperation(current, message.operation);
+        if (!result.applied) return;
+        roundRef.current = result.state;
+        setRound(result.state);
+        saveClubRound(result.state);
+        return;
+      }
+      // Legacy event frame (older clients): still validated by the reducer.
       const next = reduceClubEvent(current, message.event, message.senderId);
       if (next === current) return;
       roundRef.current = next;
@@ -118,34 +137,91 @@ export function ClubRoom() {
       if (count !== undefined) setPresence(Math.max(1, count));
     };
     const transport = supabase && session
-      ? createSupabaseClubTransport(supabase as unknown as Parameters<typeof createSupabaseClubTransport>[0], roomCode, handle, onStatus, seat.id)
-      : createLocalClubTransport(roomCode, handle);
+      ? createSupabaseClubTransport(supabase as unknown as Parameters<typeof createSupabaseClubTransport>[0], roomCode, handle, onStatus, seat.id, { panel: isPanel, onPanel: receivePanelBallot })
+      : createLocalClubTransport(roomCode, handle, { panel: isPanel, onPanel: receivePanelBallot });
     transportRef.current = transport;
     setStatus(transport.status());
     const envelope = { schema: CLUB_SCHEMA, roomCode, senderId: seat.id, sentAtMs: Date.now() };
-    transport.send({ ...envelope, kind: 'event', event: { type: 'join', seat } });
-    transport.send({ ...envelope, kind: 'snapshot', state: round });
-    void drainClubEvents(async (event, code) => {
+    const joinOp = makeOperation({ type: 'join', seat });
+    const joined = applyClubOperation(round, joinOp);
+    if (joined.applied) {
+      roundRef.current = joined.state;
+      setRound(joined.state);
+      saveClubRound(joined.state);
+    }
+    transport.send({ ...envelope, kind: 'operation', operation: joinOp });
+    transport.send({ ...envelope, kind: 'snapshot', state: joined.applied ? joined.state : round });
+    void drainClubOperations(async (operation, code) => {
       if (code !== roomCode) return false;
-      transport.send({ ...envelope, kind: 'event', event, sentAtMs: Date.now() });
+      transport.send({ ...envelope, kind: 'operation', operation, sentAtMs: Date.now() });
       return true;
     });
     return () => { transport.close(); transportRef.current = null; };
-  }, [round?.roomCode, session?.id, seat.id]);
+  }, [round?.roomCode, session?.id, seat.id, isPanel]);
 
-  // Replay events queued while the channel was offline as soon as it returns.
+  // Replay operations queued while the channel was offline as soon as it returns.
   useEffect(() => {
     const current = roundRef.current;
     const transport = transportRef.current;
     if (status !== 'connected' || !current || !transport) return;
-    void drainClubEvents(async (event, code) => {
+    void drainClubOperations(async (operation, code) => {
       if (code !== current.roomCode) return false;
-      transport.send({ schema: CLUB_SCHEMA, roomCode: code, kind: 'event', senderId: seat.id, event, sentAtMs: Date.now() });
+      transport.send({ schema: CLUB_SCHEMA, roomCode: code, kind: 'operation', senderId: seat.id, operation, sentAtMs: Date.now() });
       return true;
     });
   }, [status, seat.id]);
 
   const snapshot = useMemo(() => round ? clubTimerSnapshot(round, now) : null, [round, now]);
+
+  function makeOperation(event: ClubEvent): ClubOperation {
+    const current = roundRef.current;
+    const seq = (current?.clientSeqs[seat.id] ?? 0) + 1;
+    const lamport = Math.max(current?.lamport ?? 1, opRef.current.lamport) + 1;
+    opRef.current = { seq, lamport };
+    return { opId: `${seat.id}-${seq}-${lamport}-${Math.random().toString(36).slice(2, 8)}`, clientId: seat.id, seq, lamport, event };
+  }
+
+  function receivePanelBallot(message: ClubPanelMessage): void {
+    setPanelDrafts(current => ({ ...current, [message.ballot.submittedBy || message.senderId]: message.ballot }));
+  }
+
+  function submitPanelBallot(): void {
+    if (!round || !isPanel) return;
+    const cards = round.flow.map(flowCardOf);
+    if (!cards.length) return;
+    const next = buildBallot({ motion: round.motion, formatId: round.formatId, cards });
+    const draft: ClubPanelBallot = {
+      id: `panel-${seat.id}`, judgeSeatId: seat.id, judgeLabel: seat.name,
+      winner: next.winner, margin: next.decisionMargin, rfd: next.rfd,
+      speakerScores: next.speakerScores.map(score => ({ segmentIndex: score.segmentIndex, speaker: score.speaker, points: score.points, scale: score.scale })),
+      updatedAtMs: Date.now(), status: 'submitted', submittedBy: seat.id,
+    };
+    transportRef.current?.sendPanel?.({ kind: 'panel-ballot', roomCode: round.roomCode, senderId: seat.id, ballot: draft, sentAtMs: Date.now() });
+    setPanelDrafts(current => ({ ...current, [seat.id]: draft }));
+  }
+
+  function releasePanelBallot(draft: ClubPanelBallot): void {
+    if (!isChair) return;
+    dispatch({ type: 'ballot-release', ballot: draft });
+    setPanelDrafts(current => {
+      const next = { ...current };
+      delete next[draft.submittedBy || draft.judgeSeatId];
+      return next;
+    });
+  }
+
+  function guardRate(kind: 'create' | 'join'): boolean {
+    const key = `verdict-club-rate:${kind}`;
+    let bucket = null;
+    try { bucket = JSON.parse(sessionStorage.getItem(key) ?? 'null'); } catch { /* blocked */ }
+    const result = consumeRateLimit(bucket, kind === 'create' ? 5 : 20, 60_000, Date.now());
+    try { sessionStorage.setItem(key, JSON.stringify(result.bucket)); } catch { /* blocked */ }
+    if (!result.allowed) {
+      setJoinError(`Too many ${kind} attempts. Try again in ${Math.ceil(result.retryAfterMs / 1000)}s.`);
+      return false;
+    }
+    return true;
+  }
 
   function commit(next: ClubRoundState, seatUpdate = seat): void {
     const joined = reduceClubEvent(next, { type: 'join', seat: seatUpdate }, seatUpdate.id);
@@ -159,16 +235,17 @@ export function ClubRoom() {
   function dispatch(event: ClubEvent): void {
     const current = roundRef.current;
     if (!current) return;
-    const next = reduceClubEvent(current, event, seat.id);
-    if (next === current) return;
-    roundRef.current = next;
-    setRound(next);
-    saveClubRound(next);
+    const operation = makeOperation(event);
+    const result = applyClubOperation(current, operation);
+    if (!result.applied) return;
+    roundRef.current = result.state;
+    setRound(result.state);
+    saveClubRound(result.state);
     const transport = transportRef.current;
     if (transport && transport.status() === 'connected') {
-      transport.send({ schema: CLUB_SCHEMA, roomCode: current.roomCode, kind: 'event', senderId: seat.id, event, sentAtMs: Date.now() });
+      transport.send({ schema: CLUB_SCHEMA, roomCode: current.roomCode, kind: 'operation', senderId: seat.id, operation, sentAtMs: Date.now() });
     } else {
-      queueClubEvent(current.roomCode, event);
+      queueClubOperation(current.roomCode, operation);
     }
   }
 
@@ -181,6 +258,7 @@ export function ClubRoom() {
   }
 
   function createRoom(): void {
+    if (!guardRate('create')) return;
     const host = createSeat({ ...seat, name: nameDraft, role: roleDraft, nowMs: Date.now() });
     setSeat(host);
     const created = createClubRound({ roomCode: createRoomCode(), motion: motionDraft, formatId: formatDraft, host });
@@ -194,6 +272,7 @@ export function ClubRoom() {
   function joinRoom(): void {
     const code = normalizeRoomCode(codeInput);
     if (!code) { setJoinError('Enter the 6-character room code.'); return; }
+    if (!guardRate('join')) return;
     setJoinError('');
     const player = createSeat({ ...seat, name: nameDraft, role: roleDraft, nowMs: Date.now() });
     setSeat(player);
@@ -239,9 +318,7 @@ export function ClubRoom() {
     });
   }
 
-  const mySeat = round?.participants.find(entry => entry.id === seat.id) ?? null;
   const canManage = Boolean(round && (round.hostSeatId === seat.id || mySeat?.role === 'chair' || mySeat?.role === 'wing'));
-  const canJudge = Boolean(round && (canManage || mySeat?.role === 'chair'));
   const pendingPois = round?.pois.filter(poi => poi.status === 'pending') ?? [];
   const transportLabel = status === 'connected'
     ? supabase && session ? 'Supabase Realtime' : 'Local room · same browser'
@@ -333,12 +410,12 @@ export function ClubRoom() {
 
             <article className="club-block club-poi">
               <header><span>POI QUEUE</span><b>{pendingPois.length} waiting</b></header>
-              <button type="button" className="button primary full" onClick={() => dispatch({ type: 'poi-offer', poi: { id: `poi-${Date.now()}`, fromSeatId: seat.id, fromLabel: seat.name, toSegmentIndex: snapshot.segmentIndex, status: 'pending', offeredAtMs: Date.now(), resolvedAtMs: null } })} disabled={!snapshot.poiWindowOpen || !mySeat}>Offer a point of information</button>
+              <button type="button" className="button primary full" onClick={() => dispatch({ type: 'poi-offer', poi: { id: `poi-${Date.now()}`, fromSeatId: seat.id, fromLabel: seat.name, toSegmentIndex: snapshot.segmentIndex, status: 'pending', offeredAtMs: Date.now(), resolvedAtMs: null } })} disabled={!snapshot.poiWindowOpen || !['prop', 'opp'].includes(mySeat?.role ?? '')}>Offer a point of information</button>
               <p className="club-note">{snapshot.segment.poiAllowed ? snapshot.poiWindowOpen ? 'The floor is open: offer a short question or concession.' : `POIs open after ${snapshot.segment.protectedTimeSeconds}s and close ${snapshot.segment.poiCloseBeforeEndSeconds}s before time.` : 'This speech does not take POIs.'}</p>
               <ul className="club-poi-list">
                 {pendingPois.map(poi => <li key={poi.id}>
                   <div><b>{poi.fromLabel}</b><small>speech {poi.toSegmentIndex + 1}</small></div>
-                  <div><button type="button" onClick={() => dispatch({ type: 'poi-resolve', id: poi.id, status: 'accepted', atMs: Date.now() })}>Accept</button><button type="button" onClick={() => dispatch({ type: 'poi-resolve', id: poi.id, status: 'declined', atMs: Date.now() })}>Decline</button><button type="button" onClick={() => dispatch({ type: 'poi-resolve', id: poi.id, status: 'withdrawn', atMs: Date.now() })}>Withdraw</button></div>
+                  <div><button type="button" onClick={() => dispatch({ type: 'poi-resolve', id: poi.id, status: 'accepted', atMs: Date.now() })} disabled={!canManage && !['prop', 'opp'].includes(mySeat?.role ?? '')}>Accept</button><button type="button" onClick={() => dispatch({ type: 'poi-resolve', id: poi.id, status: 'declined', atMs: Date.now() })} disabled={!canManage && !['prop', 'opp'].includes(mySeat?.role ?? '')}>Decline</button><button type="button" onClick={() => dispatch({ type: 'poi-resolve', id: poi.id, status: 'withdrawn', atMs: Date.now() })} disabled={!canManage && !['prop', 'opp'].includes(mySeat?.role ?? '')}>Withdraw</button></div>
                 </li>)}
                 {!pendingPois.length && <li className="empty">No offers waiting. The speaker decides; the clock decides when.</li>}
               </ul>
@@ -355,25 +432,34 @@ export function ClubRoom() {
                 <div className="club-composer-row">
                   <label className="field">Bench<select value={composer.side} onChange={event => setComposer(current => ({ ...current, side: event.target.value as ClubFlowNode['side'] }))}><option value="proposition">Proposition</option><option value="opposition">Opposition</option><option value="neutral">Neutral</option></select></label>
                   <label className="field">Type<select value={composer.kind} onChange={event => setComposer(current => ({ ...current, kind: event.target.value as ClubFlowNode['kind'] }))}><option value="argument">Argument</option><option value="rebuttal">Rebuttal</option><option value="extension">Extension</option><option value="poi">POI</option><option value="weighing">Weighing</option></select></label>
-                  <button type="button" className="button primary" onClick={addFlow} disabled={!mySeat || composer.claim.trim().length < 3}>Add card</button>
+                  <button type="button" className="button primary" onClick={addFlow} disabled={!mySeat || mySeat.role === 'spectator' || composer.claim.trim().length < 3}>Add card</button>
                 </div>
               </div>
               <div className="club-flow-list">
                 {round.flow.map(node => <article key={node.id} className={`club-flow-card ${node.side} ${node.status}`}>
-                  <header><span>{node.side} · {node.kind}</span><select value={node.status} onChange={event => dispatch({ type: 'flow-status', id: node.id, status: event.target.value as ClubFlowNode['status'] })} disabled={!mySeat} aria-label={`Status of ${node.claim}`}><option value="open">Open</option><option value="answered">Answered</option><option value="dropped">Dropped</option><option value="extended">Extended</option></select></header>
+                  <header><span>{node.side} · {node.kind}</span><select value={node.status} onChange={event => dispatch({ type: 'flow-status', id: node.id, status: event.target.value as ClubFlowNode['status'] })} disabled={!mySeat || mySeat.role === 'spectator'} aria-label={`Status of ${node.claim}`}><option value="open">Open</option><option value="answered">Answered</option><option value="dropped">Dropped</option><option value="extended">Extended</option></select></header>
                   <b>{node.claim}</b>
                   {node.warrant && <p><em>W</em>{node.warrant}</p>}
                   {node.impact && <p><em>I</em>{node.impact}</p>}
-                  <footer><small>speech {node.segmentIndex + 1}</small><button type="button" className="quiet-link" onClick={() => dispatch({ type: 'flow-remove', id: node.id })} disabled={!mySeat}>Remove</button></footer>
+                  <footer><small>speech {node.segmentIndex + 1}</small><button type="button" className="quiet-link" onClick={() => dispatch({ type: 'flow-remove', id: node.id })} disabled={!mySeat || mySeat.role === 'spectator'}>Remove</button></footer>
                 </article>)}
                 {!round.flow.length && <p className="arena-empty">No cards yet. The first speaker adds the opening argument.</p>}
               </div>
             </article>
 
             <article className="club-block club-ballot">
-              <header><span>JUDGE BALLOT</span><b>{round.ballots.length} submitted</b></header>
-              <button type="button" className="button primary full" onClick={generateBallot} disabled={!canJudge || !round.flow.length}>Generate RFD from the flow</button>
-              {!canJudge && <p className="club-note">Only the host, chair or wing judges can submit a ballot.</p>}
+              <header><span>JUDGE BALLOT</span><b>{round.ballots.length} released</b></header>
+              {isChair && <button type="button" className="button primary full" onClick={generateBallot} disabled={!round.flow.length}>Generate &amp; release chair RFD</button>}
+              {isPanel && !isChair && <button type="button" className="button primary full" onClick={submitPanelBallot} disabled={!round.flow.length}>Submit private ballot to panel</button>}
+              {!isPanel && <p className="club-note">Ballots are sealed until the chair releases them. Wing drafts never reach this room feed.</p>}
+              {isPanel && <div className="club-panel-drafts">
+                <p className="eyebrow">PANEL ONLY · NOT VISIBLE TO DEBATERS</p>
+                {Object.values(panelDrafts).length ? Object.values(panelDrafts).map(draft => <article key={draft.id}>
+                  <b>{draft.judgeLabel}</b><span>{draft.winner} · {draft.margin.toFixed(2)}</span>
+                  <p>{draft.rfd.slice(0, 160)}…</p>
+                  {isChair && draft.submittedBy !== seat.id && <button type="button" className="button secondary" onClick={() => releasePanelBallot(draft)}>Release to room</button>}
+                </article>) : <p className="club-note">No wing drafts yet.</p>}
+              </div>}
               {ballot && <div className="club-ballot-preview">
                 <b>{ballot.winner === 'tie' ? 'Draw' : ballot.winner === 'proposition' ? 'Proposition wins' : 'Opposition wins'}</b>
                 <span>margin {ballot.decisionMargin.toFixed(2)} · {ballot.clash.dropped.length} drops</span>
@@ -383,6 +469,8 @@ export function ClubRoom() {
               {round.ballots.length > 0 && <ul className="club-ballot-list">{round.ballots.map(entry => <li key={entry.id}><b>{entry.judgeLabel}</b><span>{entry.winner} · {entry.margin.toFixed(2)}</span><p>{entry.rfd.slice(0, 160)}…</p></li>)}</ul>}
             </article>
           </div>
+
+          <ClubTabulation round={round} seat={seat} isChair={isChair} />
 
           <div className="club-room-footer">
             {round.phase === 'live' && <button type="button" className="button secondary" onClick={() => dispatch({ type: 'phase', phase: 'completed' })} disabled={!canManage}>End round</button>}
