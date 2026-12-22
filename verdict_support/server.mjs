@@ -1780,7 +1780,14 @@ async function handleApi(request, response) {
   try {
     const origin = request.headers.origin;
     const host = request.headers.host;
-    if (origin && host && new URL(origin).host !== host) return json(response, 403, { error: 'This request could not be verified.' });
+    // Loopback preview/dev servers legitimately differ by port (4189 preview
+    // proxying to 4190 API); anything else must be same-origin.
+    const loopback = value => ['localhost', '127.0.0.1', '::1', '[::1]'].includes(String(value ?? '').replace(/^\[|\]$/g, ''));
+    const originHost = origin ? new URL(origin).hostname : '';
+    const hostName = String(host ?? '').split(':')[0];
+    if (origin && host && new URL(origin).host !== host && !(loopback(originHost) && loopback(hostName))) {
+      return json(response, 403, { error: 'This request could not be verified.' });
+    }
     const url = new URL(request.url, `http://${host || 'localhost'}`);
     const path = url.pathname;
     const method = request.method || 'GET';
@@ -2587,6 +2594,32 @@ async function handleApi(request, response) {
       return json(response, 200, { user: safe });
     }
     if (method === 'POST' && path === '/api/auth/logout') { clearSession(request, response); return json(response, 200, { ok: true }); }
+    if (method === 'POST' && path === '/api/auth/test-session') {
+      // Same contract as the serverless route: invisible unless the secret is
+      // set and matched. The secret is never logged or returned.
+      const secret = serverEnv('VERDICT_TEST_AUTH_SECRET').trim();
+      const supplied = String(request.headers['x-verdict-test-secret'] ?? '');
+      const digest = value => createHash('sha256').update(value).digest();
+      if (secret.length < 32 || supplied.length < 32 || !timingSafeEqual(digest(secret), digest(supplied))) {
+        return json(response, 404, { error: 'Not found.' });
+      }
+      limitRate(request, 'test-session', 10, 60_000);
+      const form = await body(request);
+      const role = ['chair', 'wing', 'prop1', 'opp1', 'spectator'].includes(form.role) ? form.role : 'prop1';
+      const email = String(form.email || `${role}@verdict.test`).trim().toLowerCase().slice(0, 200);
+      if (!/^[a-z0-9][a-z0-9._-]{0,60}@verdict\.test$/.test(email)) throw Object.assign(new Error('Use a @verdict.test identity.'), { status: 400 });
+      const localRole = role === 'chair' ? 'club_admin' : role === 'wing' ? 'mentor' : 'student';
+      let user = prepared('select id,email,display_name,role,club_id,status from users where email=?').get(email);
+      if (!user) {
+        const id = randomUUID();
+        prepared('insert into users(id,email,display_name,role,club_id,password_salt,password_hash,created_at) values(?,?,?,?,?,?,?,?)')
+          .run(id, email, `Test ${role}`, localRole, null, '', '', now());
+        user = prepared('select id,email,display_name,role,club_id,status from users where id=?').get(id);
+      }
+      const safe = safeUser(user);
+      issueSession(safe, response);
+      return json(response, 200, { mode: 'local', user: safe, role, test: true });
+    }
 
     // ---- Guest access without email ------------------------------------------
     if (method === 'POST' && path === '/api/guest/start') {

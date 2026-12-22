@@ -1,10 +1,10 @@
-﻿import { createHash, randomBytes, randomUUID } from 'node:crypto';
+﻿import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { canManageTarget, hasPermission, normalizeAdminRole, parsePermissions, SUB_ADMIN_PERMISSIONS } from '../../shared/rbac.js';
 import { synthesizeMotionSet } from '../../shared/motion-synthesis.mjs';
 import { appealAllowance, evaluateGuestCap, normalizeAppealDecision, normalizeGuestCap, offlineAppealDecision } from '../../shared/guest-guard.js';
 import {
-  bearerToken, clientIp, envValue, errorJson, json, limitRequest, matchRoute, streamJsonLines,
+  bearerToken, clientIp, envValue, errorJson, headerValue, json, limitRequest, matchRoute, streamJsonLines,
   type ApiRequest, type ApiResponse, type Env,
 } from './core.js';
 import { BoundedGradeCache, gradingCacheKey, gradingFrames, isGrade, rubricHashFor, type Grade } from './grading.js';
@@ -23,7 +23,7 @@ import { finishCoachTurn, prepareCoachTurn } from '../../shared/debate-coach.mjs
 
 const VOICE = 'This API route is not available in this deployment yet. Run the local server for it.';
 const MIGRATED_ROUTES = [
-  '/api/health', '/api/boards', '/api/admin/*', '/api/guest/*', '/api/appeal', '/api/engines/*',
+  '/api/health', '/api/boards', '/api/admin/*', '/api/guest/*', '/api/auth/test-session', '/api/appeal', '/api/engines/*',
   '/api/coach', '/api/debate-coach', '/api/motion/generate', '/api/tests/draft', '/api/debate/grade',
 ];
 
@@ -155,6 +155,62 @@ async function guestStatus(response: ApiResponse, request: ApiRequest, env: Env)
     appeals: (appeals ?? []).map(appeal => ({ id: appeal.id, justification: appeal.justification, createdAt: appeal.created_at, decision: appeal.decision })),
     canAppeal: allowance.canAppeal,
     nextAppealAt: allowance.nextAtMs ? new Date(allowance.nextAtMs).toISOString() : null,
+  });
+}
+
+/**
+ * Deterministic test identities for automated audits. The route is invisible
+ * (404) unless VERDICT_TEST_AUTH_SECRET is set to at least 32 characters AND
+ * the caller presents the same value. It never ships to the client bundle.
+ */
+async function authTestSession(response: ApiResponse, request: ApiRequest, env: Env): Promise<void> {
+  const secret = envValue(env, 'VERDICT_TEST_AUTH_SECRET');
+  const supplied = headerValue(request, 'x-verdict-test-secret');
+  const digest = (value: string) => createHash('sha256').update(value).digest();
+  const valid = secret.length >= 32 && supplied.length >= 32 && timingSafeEqual(digest(secret), digest(supplied));
+  if (!valid) { errorJson(response, 404, 'Not found.', 'not_found'); return; }
+  if (!limitRequest(`test-session:${clientIp(request)}`, 10, 60_000)) { errorJson(response, 429, 'Too many test-session requests.'); return; }
+  const config = readCloudConfig(env);
+  if (!config) { errorJson(response, 503, 'The database is not configured on this deployment yet.'); return; }
+  const service = serviceClient(config);
+  if (!service) { errorJson(response, 503, 'Test sessions need SUPABASE_SERVICE_ROLE_KEY on the server.'); return; }
+
+  const form = bodyOf(request);
+  const role = ['chair', 'wing', 'prop1', 'opp1', 'spectator'].includes(String(form.role)) ? String(form.role) : 'prop1';
+  const email = (cleanText(form.email, 200) || `${role}@verdict.test`).toLowerCase();
+  if (!/^[a-z0-9][a-z0-9._-]{0,60}@verdict\.test$/.test(email)) { errorJson(response, 400, 'Use a @verdict.test identity.'); return; }
+  const displayName = cleanText(form.displayName, 60) || `Test ${role}`;
+
+  // One lookup: an existing identity can be linked directly. Only a missing
+  // identity costs a createUser call (no 1000-row listUsers scan).
+  let { data: link, error: linkError } = await service.auth.admin.generateLink({ type: 'magiclink', email });
+  let userId = link?.user?.id ?? '';
+  if (linkError || !link?.properties?.hashed_token) {
+    const { data: created, error: createError } = await service.auth.admin.createUser({
+      email, email_confirm: true, password: randomBytes(32).toString('base64url'),
+      user_metadata: { display_name: displayName, verdict_test_role: role },
+    });
+    if (createError || !created?.user) {
+      // Test-only route: the caller already proved knowledge of the secret, so
+      // the upstream reason is returned instead of hiding a fixable failure.
+      errorJson(response, 502, `The test identity could not be created: ${String(createError?.message ?? 'unknown error').slice(0, 240)}`);
+      return;
+    }
+    userId = created.user.id;
+    const generated = await service.auth.admin.generateLink({ type: 'magiclink', email });
+    link = generated.data;
+    linkError = generated.error;
+  }
+  const tokenHash = link?.properties?.hashed_token ?? '';
+  if (linkError || !tokenHash || !userId) { errorJson(response, 502, 'The test identity could not be signed in.'); return; }
+  const { data: verified, error: verifyError } = await userClient(config, '').auth.verifyOtp({ type: 'magiclink', token_hash: tokenHash });
+  if (verifyError || !verified.session) { errorJson(response, 502, 'The test session could not be verified.'); return; }
+  // Never overwrite an existing profile (a real account could share the id).
+  await service.from('profiles').upsert({ id: userId, display_name: displayName, role: 'student' }, { onConflict: 'id', ignoreDuplicates: true });
+  json(response, 200, {
+    session: verified.session,
+    user: { id: userId, email, displayName, role },
+    test: true,
   });
 }
 
@@ -293,7 +349,6 @@ async function adminRole(response: ApiResponse, request: ApiRequest, env: Env, t
   if (!service) { errorJson(response, 503, 'Role changes need SUPABASE_SERVICE_ROLE_KEY on the server.'); return; }
   const { data: targetUser, error: targetError } = await service.auth.admin.getUserById(targetUserId);
   if (targetError || !targetUser.user) { errorJson(response, 404, 'That user was not found.'); return; }
-  const { data: targetRow } = await service.from('admin_roles').select('role').eq('user_id', targetUserId).maybeSingle();
   const targetLevel = (await adminContextFor(service, { id: targetUserId, email: targetUser.user.email ?? '' }, env)).level;
   const decision = canManageTarget({ actorLevel: actor.level, actorId: session.user.id, targetLevel, targetId: targetUserId, action: 'role_change' });
   if (!decision.allowed) { errorJson(response, 403, decision.reason); return; }
@@ -669,8 +724,16 @@ async function coach(response: ApiResponse, request: ApiRequest, env: Env): Prom
 async function debateCoach(response: ApiResponse, request: ApiRequest, env: Env): Promise<void> {
   const prepared = prepareCoachTurn(bodyOf(request));
   if (!prepared.ok) { errorJson(response, 400, prepared.error); return; }
+  // Safe, non-sensitive telemetry: mode, which engine answered, and how many
+  // citations the grounding filter removed. Never a prompt, key or node text.
+  const coachHeaders = (reply: Record<string, unknown>) => ({
+    'x-verdict-coach-mode': String(reply.mode ?? prepared.input.mode).slice(0, 20),
+    'x-verdict-coach-provider': String(reply.provider ?? 'deterministic').slice(0, 40),
+    'x-verdict-citations-pruned': String(Array.isArray(reply.rejectedCitations) ? reply.rejectedCitations.length : 0),
+  });
   if (!configuredAiProviders(env).length) {
-    json(response, 200, { ...prepared.fallback, offline: true, provider: 'deterministic' });
+    const reply = { ...prepared.fallback, offline: true, provider: 'deterministic' };
+    json(response, 200, reply, coachHeaders(reply));
     return;
   }
   const config = readCloudConfig(env);
@@ -680,7 +743,8 @@ async function debateCoach(response: ApiResponse, request: ApiRequest, env: Env)
       errorJson(response, 429, 'Too many sandbox requests. Try again later.');
       return;
     }
-    json(response, 200, { ...prepared.fallback, offline: true, provider: 'deterministic', sandbox: true });
+    const reply = { ...prepared.fallback, offline: true, provider: 'deterministic', sandbox: true };
+    json(response, 200, reply, coachHeaders(reply));
     return;
   }
   const session = await requireActiveUser(response, request, config);
@@ -688,10 +752,12 @@ async function debateCoach(response: ApiResponse, request: ApiRequest, env: Env)
   if (!limitRequest(`debate-coach:${session.user.id}`, 40, 60 * 60 * 1000)) { errorJson(response, 429, 'Too many coaching requests. Try again later.'); return; }
   try {
     const { reply, provider } = await askAi(prepared.prompt, env);
-    json(response, 200, finishCoachTurn(prepared.input, reply, provider));
+    const result = finishCoachTurn(prepared.input, reply, provider);
+    json(response, 200, result, coachHeaders(result));
   } catch {
     // Every provider failed: keep the round moving with the deterministic coach.
-    json(response, 200, { ...prepared.fallback, offline: true, degraded: true, provider: 'deterministic' });
+    const reply = { ...prepared.fallback, offline: true, degraded: true, provider: 'deterministic' };
+    json(response, 200, reply, coachHeaders(reply));
   }
 }
 
@@ -711,6 +777,7 @@ export async function handleRequest(request: ApiRequest, response: ApiResponse, 
     case 'admin-audit': return adminAudit(response, request, env);
     case 'guest-status': return guestStatus(response, request, env);
     case 'guest-start': return guestStart(response, request, env);
+    case 'auth-test-session': return authTestSession(response, request, env);
     case 'appeal': return appeal(response, request, env);
     case 'engines-fingerprint': return enginesFingerprint(response, request, env);
     case 'engines-ballot': return enginesBallot(response, request, env);

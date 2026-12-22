@@ -8,6 +8,13 @@ export default defineConfig({
     // copies would reload the dev server on every mobile sync.
     watch: { ignored: ['**/android/**', '**/ios/**'] },
   },
+  preview: {
+    // The production smoke gate serves dist on its own pinned port and
+    // proxies API calls to the local Node API server started alongside it.
+    port: 4189,
+    strictPort: true,
+    proxy: { '/api': 'http://localhost:4190' },
+  },
   build: {
     rollupOptions: {
       output: {

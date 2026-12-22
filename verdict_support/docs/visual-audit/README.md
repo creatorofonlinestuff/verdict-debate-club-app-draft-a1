@@ -157,6 +157,21 @@ Fixed during this pass:
   after Huber weighting (68% in the audited panel, with the erratic judge
   flagged at weight 0.03).
 
+## Latest capture (authenticated Flow Room and four-client club chaos)
+
+Automated by `e2e/` under `npm run verify:prod`; screenshots and traces are in
+`test-results/` (gitignored) because they are regenerated on every run.
+
+| Surface | Viewports | Result |
+| --- | --- | --- |
+| `/`, `/sandbox`, `/club` | 1440×900 and 390×844, light + dark | pass, no horizontal overflow, zero console errors |
+| Four-tab club round (Chair / Prop / Wing / Spectator) | both viewports | seats converge; three flow cards appear once; wing draft absent from Prop and Spectator; chair release reaches both; reload converges |
+| Authenticated Flow Room (`Map a point / Hygiene / Delivery`) | 1440×900 + 390×844 | 13 cards across 4+ speech columns, keyboard-only add and move, clash link, fallacy flags, delivery WPM/fillers, four-tab RFD drawer, Espresso reload persistence |
+
+The Flow Room run authenticates through the gated `POST /api/auth/test-session`
+harness (see `docs/production-verification.md`) instead of a human Google
+session, so it is repeatable in CI.
+
 ## Latest capture (AI coach, club rooms and the guest sandbox)
 
 Driven through the Playwright MCP browser against `localhost:5174` (the

@@ -74,6 +74,7 @@ const ROUTES: { name: string; method: string; pattern: RegExp; params: string[] 
   { name: 'admin-audit', method: 'GET', pattern: /^\/api\/admin\/audit$/, params: [] },
   { name: 'guest-status', method: 'GET', pattern: /^\/api\/guest\/status$/, params: [] },
   { name: 'guest-start', method: 'POST', pattern: /^\/api\/guest\/start$/, params: [] },
+  { name: 'auth-test-session', method: 'POST', pattern: /^\/api\/auth\/test-session$/, params: [] },
   { name: 'appeal', method: 'POST', pattern: /^\/api\/appeal$/, params: [] },
   { name: 'engines-fingerprint', method: 'POST', pattern: /^\/api\/engines\/fingerprint$/, params: [] },
   { name: 'engines-ballot', method: 'POST', pattern: /^\/api\/engines\/ballot$/, params: [] },

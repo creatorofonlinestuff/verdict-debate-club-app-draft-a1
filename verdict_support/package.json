@@ -11,8 +11,11 @@
     "dev": "node server.mjs",
     "start": "node server.mjs",
     "build": "tsc -b && vite build",
+    "lint": "eslint .",
     "typecheck:api": "tsc --noEmit --strict --target es2022 --module esnext --moduleResolution bundler --lib es2022,dom --skipLibCheck --types node api/_lib/core.ts api/_lib/supabase.ts api/_lib/engines.ts api/_lib/ai.ts api/_lib/grading.ts api/_lib/routes.ts \"api/index.ts\"",
     "preview": "node server.mjs",
+    "verify:prod": "npm run lint && npm run typecheck:api && npm test && npm run build && node scripts/verify-dist.mjs && playwright test",
+    "test:e2e": "playwright test",
     "test": "tsx --test tests/*.test.ts",
     "oauth:google": "tsx scripts/enable-google-oauth.ts",
     "mobile:sync": "npm run build && cap sync",
@@ -46,12 +49,15 @@
     "@capacitor/android": "^9.2.0",
     "@capacitor/cli": "^9.2.0",
     "@capacitor/ios": "^9.2.0",
+    "@playwright/test": "^1.66.1",
     "@types/react": "^19.2.2",
     "@types/react-dom": "^19.2.2",
     "@vitejs/plugin-react": "^5.0.4",
+    "eslint": "^9.39.5",
     "fake-indexeddb": "^6.2.9",
     "tsx": "^4.19.2",
     "typescript": "^5.9.3",
+    "typescript-eslint": "^8.77.0",
     "vite": "^6.4.6"
   }
 }
