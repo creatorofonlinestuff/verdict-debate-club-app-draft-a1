@@ -56,6 +56,17 @@ export type SpeakerScore = {
 
 export type FallacyAlert = { segmentIndex: number; cardId: string; flag: FallacyFlag };
 
+export type VotingIssue = { id: string; side: FlowSide; title: string; detail: string; weight: number };
+
+/** The exact rebuttal the losing side needed, for the post-round drill. */
+export type BallotDrill = {
+  side: 'proposition' | 'opposition';
+  target: string;
+  rebuttal: string;
+  weighing: string;
+  poi: string;
+};
+
 export type Ballot = {
   motion: string;
   formatId: string;
@@ -72,6 +83,8 @@ export type Ballot = {
   fallacyAlerts: FallacyAlert[];
   weighing: { proposition: number; opposition: number };
   arguments: ArgumentDecomposition[];
+  votingIssues: VotingIssue[];
+  drill: BallotDrill | null;
 };
 
 const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(max, value));
@@ -300,6 +313,46 @@ export function buildBallot(input: BallotInput): Ballot {
     detectFallacies([card.claim, card.warrant, card.impact].join(' ')).map(flag => ({ segmentIndex: card.segmentIndex, cardId: card.id, flag })),
   ).slice(0, 40);
 
+  const ranked = [...cards].sort((left, right) =>
+    weightOf(right) - weightOf(left)
+    || left.segmentIndex - right.segmentIndex
+    || left.id.localeCompare(right.id));
+  const votingIssues: VotingIssue[] = ranked.slice(0, 3).map(card => ({
+    id: card.id,
+    side: card.side,
+    title: card.claim.slice(0, 140),
+    detail: card.status === 'dropped'
+      ? 'Dropped by the opposing bench: the point stands as true unless a later speech answers it.'
+      : answeredIds.has(card.id)
+        ? 'Answered later: the quality of that answer decides how much weight survives.'
+        : 'Unanswered on this flow: it carries its full impact weight.',
+    weight: round(weightOf(card)),
+  }));
+
+  const losingSide: 'proposition' | 'opposition' = winner === 'opposition'
+    ? 'proposition'
+    : winner === 'proposition'
+      ? 'opposition'
+      : propositionScore <= oppositionScore ? 'proposition' : 'opposition';
+  const winningSide = losingSide === 'proposition' ? 'opposition' : 'proposition';
+  const winningTop = topCard(winningSide);
+  const losingTop = topCard(losingSide);
+  let drill: BallotDrill | null = null;
+  if (winningTop) {
+    const calculus = parseImpactCalculus([winningTop.claim, winningTop.warrant, winningTop.impact].join(' '));
+    const weakest = (Object.entries(calculus) as [keyof ImpactCalculus, number][])
+      .sort((left, right) => left[1] - right[1] || left[0].localeCompare(right[0]))[0][0];
+    const magnitudeLine = calculus.magnitude < 0.5 ? 'the magnitude is asserted rather than quantified' : 'the magnitude still needs a source, not a slogan';
+    const probabilityLine = calculus.probability < 0.6 ? 'the probability is speculative' : 'the probability is doing the work, so attack the link';
+    drill = {
+      side: losingSide,
+      target: winningTop.claim.slice(0, 180),
+      rebuttal: `Your strongest material was "${(losingTop?.claim ?? 'your case').slice(0, 120)}". It does not beat "${winningTop.claim.slice(0, 120)}" because ${(winningTop.warrant || 'the mechanism is unproven').slice(0, 160)}. Even if it stands, ${magnitudeLine}, ${probabilityLine}, and ${calculus.reversibility > 0.6 ? 'the harm is reversible' : 'the timeframe is doing too much work'}. Answer the mechanism, then weigh: ${calculus.reversibility > 0.6 ? 'reversibility favours us' : 'magnitude favours us'} and ${calculus.probability < 0.6 ? 'probability favours us' : 'probability is the point to contest'}.`,
+      weighing: `Name ${weakest} explicitly: compare your ${weakest} with theirs instead of listing another harm.`,
+      poi: `What is the concrete mechanism for "${winningTop.claim.slice(0, 80)}", and who bears the cost if it fails?`,
+    };
+  }
+
   const winnerLabel = winner === 'tie' ? 'a draw' : winner === 'proposition' ? 'the proposition' : 'the opposition';
   const paragraphs: string[] = [];
   paragraphs.push(`I vote for ${winnerLabel}. The motion is "${motion}"${clean(input.roundLabel, 60) ? ` (${clean(input.roundLabel, 60)})` : ''}. On this flow the ${winner === 'tie' ? 'benches are level' : `${winner} holds the heavier surviving material`} ${winner === 'tie' ? '' : `${Math.max(propositionScore, oppositionScore).toFixed(2)} to ${Math.min(propositionScore, oppositionScore).toFixed(2)}`}.`);
@@ -348,6 +401,8 @@ export function buildBallot(input: BallotInput): Ballot {
     fallacyAlerts,
     weighing,
     arguments: arguments_,
+    votingIssues,
+    drill,
   };
 }
 

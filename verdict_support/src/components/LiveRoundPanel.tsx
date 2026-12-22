@@ -9,11 +9,13 @@ import {
   acceptPoi, advancePoiSegment, createPoiQueueState, declinePoi, expirePois, offerPoi,
   offeringSide, pendingPois, poiTelemetry, withdrawPoi,
 } from '../lib/debate/poi';
-import { applyRoomAction, createRoomTimerState, getFormatConfig, timerSnapshot } from '../lib/timers';
+import { applyRoomAction, getFormatConfig, parseRoomTimerState, timerSnapshot, type RoomTimerState } from '../lib/timers';
 import { buildBallot, type Ballot } from '../lib/adjudicator/ballot';
 import type { FlowColumn } from '../lib/flow';
 import type { FlowBoardCard } from '../lib/flowing/flowBoard';
+import { ResilientStorage } from '../lib/resilientStorage';
 import { Dialog, DialogTrigger, SheetContent } from './ui/dialog';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs';
 
 const clock = (milliseconds: number, round: 'ceil' | 'floor' = 'floor'): string => {
   const total = Math.max(0, round === 'ceil' ? Math.ceil(milliseconds / 1000) : Math.floor(milliseconds / 1000));
@@ -23,19 +25,46 @@ const clock = (milliseconds: number, round: 'ceil' | 'floor' = 'floor'): string 
 const sideOf = (column: FlowColumn | undefined): 'proposition' | 'opposition' =>
   column?.side === 'opposition' ? 'opposition' : 'proposition';
 
+// Local-first round snapshot: timer, POI queue, transcript and ballot survive a
+// refresh or a provider outage. Server sync reuses the same payload once a
+// round id is attached; nothing is discarded while offline.
+const roundStorage = new ResilientStorage({ namespace: 'verdict-live-round', schemaVersion: 1 });
+type SavedLiveRound = { timerState?: unknown; poiState?: unknown; live?: unknown; ballot?: unknown; motion?: unknown; savedAt?: string };
+const STALE_ROUND_MS = 6 * 60 * 60 * 1000;
+const savedRound = (formatId: string): SavedLiveRound => {
+  const saved = roundStorage.read<SavedLiveRound>(formatId, {}).data;
+  const savedAt = Date.parse(String(saved.savedAt ?? ''));
+  return Number.isFinite(savedAt) && Date.now() - savedAt <= STALE_ROUND_MS ? saved : {};
+};
+const savedTimer = (value: unknown): string | RoomTimerState | null | undefined =>
+  typeof value === 'string' ? value : value && typeof value === 'object' ? value as RoomTimerState : undefined;
+const isSavedPoi = (value: unknown): value is ReturnType<typeof createPoiQueueState> =>
+  Boolean(value) && typeof value === 'object' && Array.isArray((value as { offers?: unknown }).offers);
+const isSavedLive = (value: unknown): value is LiveSpeechState =>
+  Boolean(value) && typeof value === 'object' && Array.isArray((value as { chunks?: unknown }).chunks);
+const isSavedBallot = (value: unknown): value is Ballot =>
+  Boolean(value) && typeof value === 'object' && Array.isArray((value as { rfdParagraphs?: unknown }).rfdParagraphs);
+const restoredLive = (value: unknown, segmentIndex: number, speaker: string): LiveSpeechState => {
+  if (!isSavedLive(value)) return createLiveSpeech(segmentIndex, speaker);
+  return { ...value, running: false, interim: '', endedAtMs: value.endedAtMs ?? value.chunks.at(-1)?.atMs ?? value.startedAtMs };
+};
+
 export function LiveRoundPanel({ formatId, columns, cards }: { formatId: string; columns: FlowColumn[]; cards: FlowBoardCard[] }) {
   const format = getFormatConfig(formatId);
-  const [timerState, setTimerState] = useState(() => createRoomTimerState(formatId));
+  const restoredRef = useRef<SavedLiveRound | null>(null);
+  if (restoredRef.current === null) restoredRef.current = savedRound(formatId);
+  const restored = restoredRef.current;
+  const [timerState, setTimerState] = useState(() => parseRoomTimerState(savedTimer(restored.timerState), formatId));
   const [now, setNow] = useState(() => Date.now());
   const [timerError, setTimerError] = useState('');
-  const [poiState, setPoiState] = useState(() => createPoiQueueState(sideOf(columns[0]), 0));
+  const [poiState, setPoiState] = useState(() => isSavedPoi(restored.poiState) ? restored.poiState : createPoiQueueState(sideOf(columns[0]), 0));
   const [poiMessage, setPoiMessage] = useState('');
-  const [live, setLive] = useState<LiveSpeechState>(() => createLiveSpeech(0, columns[0]?.name ?? 'Speaker'));
+  const [live, setLive] = useState<LiveSpeechState>(() => restoredLive(restored.live, 0, columns[0]?.name ?? 'Speaker'));
   const [listening, setListening] = useState(false);
   const [speechError, setSpeechError] = useState('');
   const [manualDraft, setManualDraft] = useState('');
-  const [motion, setMotion] = useState('');
-  const [ballot, setBallot] = useState<Ballot | null>(null);
+  const [motion, setMotion] = useState(() => typeof restored.motion === 'string' ? restored.motion : '');
+  const [ballot, setBallot] = useState<Ballot | null>(() => isSavedBallot(restored.ballot) ? restored.ballot : null);
   const dictationRef = useRef<{ stop: () => void } | null>(null);
   const announcedRef = useRef<Set<string>>(new Set());
   const announcer = useMemo(() => browserAnnouncer(), []);
@@ -53,14 +82,23 @@ export function LiveRoundPanel({ formatId, columns, cards }: { formatId: string;
     return () => window.clearInterval(id);
   }, [ticking]);
 
+  const formatRef = useRef(formatId);
   useEffect(() => {
-    setTimerState(createRoomTimerState(formatId));
-    setPoiState(createPoiQueueState(sideOf(columns[0]), 0));
-    setLive(createLiveSpeech(0, columns[0]?.name ?? 'Speaker'));
-    setBallot(null);
+    if (formatRef.current === formatId) return;
+    formatRef.current = formatId;
+    const saved = savedRound(formatId);
+    setTimerState(parseRoomTimerState(savedTimer(saved.timerState), formatId));
+    setPoiState(isSavedPoi(saved.poiState) ? saved.poiState : createPoiQueueState(sideOf(columns[0]), 0));
+    setLive(restoredLive(saved.live, 0, columns[0]?.name ?? 'Speaker'));
+    setBallot(isSavedBallot(saved.ballot) ? saved.ballot : null);
+    setMotion(typeof saved.motion === 'string' ? saved.motion : '');
     setPoiMessage('');
     announcedRef.current.clear();
   }, [formatId, columns]);
+
+  useEffect(() => {
+    roundStorage.write(formatId, { timerState, poiState, live, ballot, motion, savedAt: new Date().toISOString() });
+  }, [formatId, timerState, poiState, live, ballot, motion]);
 
   useEffect(() => {
     setPoiState(current => expirePois(current, now).state);
@@ -187,7 +225,10 @@ export function LiveRoundPanel({ formatId, columns, cards }: { formatId: string;
         <h2 id="liveRoundHeading">Timer, POIs, speech and the RFD.</h2>
         <p>Everything runs in this browser. The timer follows server-style injected clocks; the transcript never leaves the device unless you submit it.</p>
       </div>
-      <span className={`live-window ${snapshot.poiWindowOpen ? 'open' : 'closed'}`}>{snapshot.poiWindowOpen ? 'POI window open' : 'POI window closed'}</span>
+      <div className="live-window-stack">
+        <span className="live-autosave">AUTOSAVED LOCALLY</span>
+        <span className={`live-window ${snapshot.poiWindowOpen ? 'open' : 'closed'}`}>{snapshot.poiWindowOpen ? 'POI window open' : 'POI window closed'}</span>
+      </div>
     </div>
 
     <div className="live-console-grid">
@@ -303,8 +344,53 @@ export function LiveRoundPanel({ formatId, columns, cards }: { formatId: string;
               title="Ballot & reason for decision"
               description={`${ballot.motion} · ${ballot.winner === 'tie' ? 'Draw' : ballot.winner === 'proposition' ? 'Proposition' : 'Opposition'} on a ${ballot.decisionMargin.toFixed(2)} margin`}
             >
-              <div className="live-score-grid">{ballot.speakerScores.map(score => <div key={score.segmentIndex}><b>{score.points}</b><span>{score.speaker}</span><small>{score.rubric.band}</small></div>)}</div>
-              <div className="live-rfd">{ballot.rfdParagraphs.map((paragraph, index) => <p key={index}>{paragraph}</p>)}</div>
+              <Tabs defaultValue="decision" className="live-ballot-tabs">
+                <TabsList>
+                  <TabsTrigger value="decision">Decision</TabsTrigger>
+                  <TabsTrigger value="drops">Drops{ballot.clash.dropped.length ? ` (${ballot.clash.dropped.length})` : ''}</TabsTrigger>
+                  <TabsTrigger value="rubric">Rubric</TabsTrigger>
+                  <TabsTrigger value="drill">Next argument</TabsTrigger>
+                </TabsList>
+                <TabsContent value="decision">
+                  <div className="live-voting-issues">
+                    <h3>Voting issues &amp; clash synthesis</h3>
+                    {ballot.votingIssues.map((issue, index) => <article key={issue.id}>
+                      <span>{String(index + 1).padStart(2, '0')} · {issue.side}</span>
+                      <b>{issue.title}</b>
+                      <p>{issue.detail}</p>
+                      <small>weight {issue.weight.toFixed(2)}</small>
+                    </article>)}
+                    {!ballot.votingIssues.length && <p className="live-note">No flow cards were submitted.</p>}
+                  </div>
+                  <div className="live-rfd">{ballot.rfdParagraphs.map((paragraph, index) => <p key={index}>{paragraph}</p>)}</div>
+                </TabsContent>
+                <TabsContent value="drops">
+                  {ballot.clash.dropped.length ? <ul className="live-drop-list">
+                    {ballot.clash.dropped.map(entry => <li key={entry.id}><span>{entry.side}</span><b>{entry.claim}</b><small>unanswered on the flow</small></li>)}
+                  </ul> : <p className="live-note">No argument was left completely unanswered.</p>}
+                  <p className="live-note">A drop is credited to the other bench only when no later speech links an answer. The adjudicator confirms every flag.</p>
+                </TabsContent>
+                <TabsContent value="rubric">
+                  <div className="live-score-grid">{ballot.speakerScores.map(score => <div key={score.segmentIndex}><b>{score.points}</b><span>{score.speaker}</span><small>{score.rubric.band}</small></div>)}</div>
+                  <div className="live-rubric-list">
+                    {ballot.speakerScores.map(score => <article key={score.segmentIndex}>
+                      <header><b>{score.points}</b><span>{score.speaker}</span><small>{score.scale.toUpperCase()} · {score.rubric.band}</small></header>
+                      <ul>{score.rubric.criteria.map(criterion => <li key={criterion.id}><span>{criterion.label}</span><b>{criterion.score}</b></li>)}</ul>
+                      <p>{score.rubric.drills[0]}</p>
+                    </article>)}
+                    {!ballot.speakerScores.length && <p className="live-note">No speech text was available to score.</p>}
+                  </div>
+                </TabsContent>
+                <TabsContent value="drill">
+                  {ballot.drill ? <div className="live-drill">
+                    <span className="eyebrow">BETTER NEXT ARGUMENT · {ballot.drill.side}</span>
+                    <h3>Target: {ballot.drill.target}</h3>
+                    <blockquote>{ballot.drill.rebuttal}</blockquote>
+                    <p><b>Weigh:</b> {ballot.drill.weighing}</p>
+                    <p><b>POI to ask:</b> {ballot.drill.poi}</p>
+                  </div> : <p className="live-note">Both benches need material before a drill can be generated.</p>}
+                </TabsContent>
+              </Tabs>
               {ballot.fallacyAlerts.length > 0 && <div className="live-chips warning">{ballot.fallacyAlerts.map(alert => <i key={`${alert.cardId}-${alert.flag.id}`}>{alert.flag.label} <b>{alert.segmentIndex + 1}</b></i>)}</div>}
             </SheetContent>
           </Dialog>

@@ -1038,3 +1038,77 @@
 .live-ballot-summary .button { justify-self: start; }
 .ui-sheet-content .live-score-grid { margin-bottom: var(--vs-space-3); }
 .ui-sheet-content .live-rfd { max-height: none; }
+
+/* ---- Decluttered workbench + structured ballot drawer ------------------- */
+.flow-workbench { display: grid; gap: var(--vs-space-3); }
+.flow-workbench .ui-tabs-content { display: grid; gap: var(--vs-space-3); }
+.live-window-stack { display: grid; gap: var(--vs-space-1); justify-items: end; }
+.live-autosave {
+  color: var(--vd-muted);
+  font-family: var(--vd-mono);
+  font-size: var(--vs-text-2xs);
+  letter-spacing: 0.06em;
+}
+.live-ballot-tabs { display: grid; gap: var(--vs-space-3); }
+.live-ballot-tabs .ui-tabs-list { overflow-x: auto; scrollbar-width: none; }
+.live-ballot-tabs .ui-tabs-trigger { white-space: nowrap; }
+.live-voting-issues { display: grid; gap: var(--vs-space-2); }
+.live-voting-issues h3,
+.live-drill h3 { margin: 0; font-family: var(--vd-serif); font-size: var(--vs-text-md); }
+.live-voting-issues article {
+  display: grid;
+  gap: 4px;
+  padding: var(--vs-space-2);
+  border-left: 3px solid var(--vd-accent);
+  border-radius: var(--vd-radius);
+  background: var(--vd-surface-raised);
+}
+.live-voting-issues article span {
+  color: var(--vd-muted);
+  font-family: var(--vd-mono);
+  font-size: var(--vs-text-2xs);
+  text-transform: uppercase;
+}
+.live-voting-issues article b { font-size: var(--vs-text-xs); }
+.live-voting-issues article p { margin: 0; color: var(--vd-muted); font-size: var(--vs-text-2xs); line-height: var(--vs-leading-snug); }
+.live-voting-issues article small { color: var(--vd-muted); font-family: var(--vd-mono); font-size: var(--vs-text-2xs); }
+.live-drop-list { display: grid; gap: var(--vs-space-2); margin: 0; padding: 0; list-style: none; }
+.live-drop-list li {
+  display: grid;
+  gap: 2px;
+  padding: var(--vs-space-2);
+  border: var(--vd-hairline);
+  border-left: 3px solid var(--vd-danger);
+  border-radius: var(--vd-radius);
+}
+.live-drop-list li span { color: var(--vd-danger); font-family: var(--vd-mono); font-size: var(--vs-text-2xs); text-transform: uppercase; }
+.live-drop-list li b { font-size: var(--vs-text-xs); }
+.live-drop-list li small { color: var(--vd-muted); font-size: var(--vs-text-2xs); }
+.live-rubric-list { display: grid; gap: var(--vs-space-2); margin-top: var(--vs-space-3); }
+.live-rubric-list article { display: grid; gap: var(--vs-space-2); padding: var(--vs-space-2); border: var(--vd-hairline); border-radius: var(--vd-radius); }
+.live-rubric-list header { display: flex; align-items: baseline; gap: var(--vs-space-2); }
+.live-rubric-list header b { color: var(--vd-accent-strong); font-family: var(--vd-mono); font-size: var(--vs-text-md); }
+.live-rubric-list header span { font-size: var(--vs-text-xs); font-weight: var(--vs-weight-bold); }
+.live-rubric-list header small { margin-left: auto; color: var(--vd-muted); font-family: var(--vd-mono); font-size: var(--vs-text-2xs); }
+.live-rubric-list ul { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.live-rubric-list li { display: flex; justify-content: space-between; gap: var(--vs-space-2); padding: 2px 0; border-bottom: 1px dashed var(--vd-border); font-size: var(--vs-text-2xs); }
+.live-rubric-list li b { font-family: var(--vd-mono); }
+.live-rubric-list p { margin: 0; color: var(--vd-muted); font-size: var(--vs-text-2xs); line-height: var(--vs-leading-snug); }
+.live-drill { display: grid; gap: var(--vs-space-2); }
+.live-drill blockquote {
+  margin: 0;
+  padding: var(--vs-space-3);
+  border-left: 3px solid var(--vd-accent);
+  background: var(--vd-surface-raised);
+  font-family: var(--vd-serif);
+  font-size: var(--vs-text-sm);
+  line-height: var(--vs-leading-normal);
+}
+.live-drill p { margin: 0; font-size: var(--vs-text-xs); line-height: var(--vs-leading-snug); }
+
+@media (max-width: 640px) {
+  .live-window-stack { justify-items: start; }
+  .live-ballot-tabs .ui-tabs-list { flex-wrap: nowrap; }
+  .flow-workbench .ui-tabs-list { overflow-x: auto; scrollbar-width: none; }
+  .flow-workbench .ui-tabs-trigger { white-space: nowrap; }
+}

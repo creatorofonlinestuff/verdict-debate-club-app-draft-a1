@@ -11,6 +11,7 @@ import {
   unlinkFlowClash, updateFlowCard, type FlowBoardCard,
 } from '../lib/flowing/flowBoard';
 import { LiveRoundPanel } from './LiveRoundPanel';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs';
 import { ClashGraph } from './ClashGraph';
 import { StimuliDossier } from './StimuliDossier';
 import { ResilientStorage } from '../lib/resilientStorage';
@@ -268,7 +269,13 @@ export function FlowLab({ learnerId, accessToken }: { learnerId: string; accessT
       </li>)}</ol>
     </details>}
 
-    <div className="flow-lab-grid">
+    <Tabs defaultValue="map" className="flow-workbench">
+      <TabsList>
+        <TabsTrigger value="map">Map a point</TabsTrigger>
+        <TabsTrigger value="hygiene">Hygiene{flags.length ? ` (${flags.length})` : ''}</TabsTrigger>
+        <TabsTrigger value="delivery">Delivery</TabsTrigger>
+      </TabsList>
+      <TabsContent value="map">
       <form className="surface flow-composer" onSubmit={event => { event.preventDefault(); addCard(); }}>
         <div className="surface-heading"><div><p className="eyebrow">MAP A POINT</p><h2>Add to the flow</h2></div><span className="flow-composer-column">{columns[composer.segmentIndex]?.short}</span></div>
         <div className="two-fields">
@@ -281,14 +288,17 @@ export function FlowLab({ learnerId, accessToken }: { learnerId: string; accessT
         <label className="field">Source or evidence <span className="muted-inline">optional</span><input value={composer.source} onChange={event => setComposer({ ...composer, source: event.target.value })} maxLength={200} placeholder="A source you can actually verify" /></label>
         <button className="button primary full" disabled={composer.claim.trim().length < 3}>＋ Add to flow</button>
       </form>
+      </TabsContent>
 
+      <TabsContent value="hygiene">
       <section className="surface fallacy-review" aria-labelledby="fallacyHeading">
         <div className="surface-heading"><div><p className="eyebrow">ARGUMENT HYGIENE</p><h2 id="fallacyHeading">Possible fallacies</h2><p>Paste an opposing speech or your own case. Flags are prompts to check, never verdicts - you may be quoting the other side.</p></div></div>
         <textarea className="flow-textarea" rows={4} maxLength={6000} value={fallacyText} onChange={event => setFallacyText(event.target.value)} placeholder="Paste a passage to review…" aria-label="Passage to review for fallacies" />
         {flags.length > 0 ? <div className="fallacy-list">{flags.map(flag => <article key={flag.id}><div><b>{flag.label}</b><p>{flag.hint}</p></div><small>{flag.evidence}</small></article>)}</div> : <p className="flow-muted">{fallacyText.trim() ? 'No common fallacy patterns spotted. That is not proof the reasoning is sound.' : 'Nothing to review yet.'}</p>}
       </section>
-    </div>
+      </TabsContent>
 
+      <TabsContent value="delivery">
     <section className="surface delivery-lab" aria-labelledby="deliveryHeading">
       <div className="surface-heading"><div><p className="eyebrow">DELIVERY ANALYTICS</p><h2 id="deliveryHeading">Pace, fillers and clarity</h2><p>Measured from your transcript and the time you spoke - never from audio. Speech-to-text only turns your voice into text.</p></div></div>
       <div className="delivery-inputs">
@@ -307,5 +317,7 @@ export function FlowLab({ learnerId, accessToken }: { learnerId: string; accessT
         {metrics.repeatedWords.length > 0 && <li>Repeated: {metrics.repeatedWords.map(entry => `${entry.word} ×${entry.count}`).join(', ')}</li>}
       </ul>
     </section>
+      </TabsContent>
+    </Tabs>
   </section>;
 }
