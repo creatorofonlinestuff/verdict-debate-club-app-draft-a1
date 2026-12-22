@@ -546,8 +546,15 @@ export function mergeHybridRfd(input, parsedReply) {
     const node = nodes.find(candidate => candidate.id === entry.nodeId);
     return `[${node.label}] ${entry.paragraph}`;
   });
+  // The target names a node the deterministic engine already ranked; the model
+  // may sharpen the drill but cannot point it at an invented argument.
   const nextArgument = parsedReply.nextArgument?.rebuttal
-    ? { ...base.nextArgument, ...parsedReply.nextArgument }
+    ? {
+      ...base.nextArgument,
+      rebuttal: parsedReply.nextArgument.rebuttal,
+      weighing: parsedReply.nextArgument.weighing || base.nextArgument.weighing,
+      poi: parsedReply.nextArgument.poi || base.nextArgument.poi,
+    }
     : base.nextArgument;
   const paragraphs = [base.rfdParagraphs[0], ...aiParagraphs, ...base.rfdParagraphs.slice(2)];
   return {
