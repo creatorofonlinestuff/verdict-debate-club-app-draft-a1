@@ -131,6 +131,16 @@ test('drop-before-target and keyboard nudges share the move path', () => {
   assert.deepEqual(cardsInColumn(board, 1).map(card => card.id), ['c']);
 });
 
+test('dropping inside the same column uses the post-removal index', () => {
+  let board = hydrateFlowBoard([make('a'), make('b'), make('c')]);
+  board = applyFlowDrop(board, 'a', 0, 'b', 'proposition');
+  assert.deepEqual(cardsInColumn(board, 0).map(card => card.id), ['a', 'b', 'c'], 'dropping a before b is a no-op');
+  board = applyFlowDrop(board, 'c', 0, 'b', 'proposition');
+  assert.deepEqual(cardsInColumn(board, 0).map(card => card.id), ['a', 'c', 'b']);
+  board = applyFlowDrop(board, 'a', 0, null, 'proposition');
+  assert.deepEqual(cardsInColumn(board, 0).map(card => card.id), ['c', 'b', 'a']);
+});
+
 test('the suggested clash parent is the most recent opposing point', () => {
   const board = hydrateFlowBoard([
     make('prop-1', { segmentIndex: 0 }),

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from 'react';
 import { VoiceTextarea } from '../ComfortTools';
 import {
   FLOW_CARD_KINDS, FLOW_STATUSES, createFlowCard, deliveryMetrics, detectFallacies, flowColumns, summarizeFlow,
@@ -6,7 +6,7 @@ import {
 } from '../lib/flow';
 import { DEBATE_FORMATS, getFormatConfig } from '../lib/timers';
 import {
-  addFlowCard, applyFlowDrop, decodeFlowDrag, encodeFlowDrag, FLOW_DRAG_MIME, hydrateFlowBoard,
+  addFlowCard, applyFlowDrop, decodeFlowDrag, droppedCardIds, encodeFlowDrag, FLOW_DRAG_MIME, hydrateFlowBoard,
   linkFlowClash, nudgeFlowCard, removeFlowCard, suggestedClashParent, summarizeFlowBoard,
   unlinkFlowClash, updateFlowCard, type FlowBoardCard,
 } from '../lib/flowing/flowBoard';
@@ -73,6 +73,7 @@ export function FlowLab({ learnerId, accessToken }: { learnerId: string; accessT
   const columns = useMemo(() => flowColumns(formatId), [formatId]);
   const summary = useMemo(() => summarizeFlow(cards), [cards]);
   const boardSummary = useMemo(() => summarizeFlowBoard({ cards }), [cards]);
+  const droppedIds = useMemo(() => new Set(droppedCardIds({ cards })), [cards]);
   const metrics = useMemo(() => deliveryMetrics(transcript, Number(duration) || 0), [transcript, duration]);
   const flags = useMemo(() => detectFallacies(fallacyText), [fallacyText]);
   const outline = useMemo(() => cards
@@ -150,6 +151,21 @@ export function FlowLab({ learnerId, accessToken }: { learnerId: string; accessT
     });
   }
 
+  /** Keyboard flow: arrows move the focused card, Enter opens its composer, L links clash. */
+  function cardKeyDown(event: KeyboardEvent<HTMLElement>, card: FlowBoardCard) {
+    if ((event.target as Element).closest('input, select, textarea, button, a')) return;
+    switch (event.key) {
+      case 'ArrowLeft': event.preventDefault(); moveCard(card, -1, 0); break;
+      case 'ArrowRight': event.preventDefault(); moveCard(card, 1, 0); break;
+      case 'ArrowUp': event.preventDefault(); moveCard(card, 0, -1); break;
+      case 'ArrowDown': event.preventDefault(); moveCard(card, 0, 1); break;
+      case 'Enter': event.preventDefault(); startCard(card.segmentIndex); break;
+      case 'l':
+      case 'L': event.preventDefault(); toggleClash(card); break;
+      default: break;
+    }
+  }
+
   const dossierTopic = outline[outline.length - 1]?.claim ?? cards[cards.length - 1]?.claim ?? '';
 
   return <section className="flow-lab" aria-labelledby="flowLabHeading">
@@ -162,6 +178,7 @@ export function FlowLab({ learnerId, accessToken }: { learnerId: string; accessT
     <div className="flow-toolbar">
       <label className="filter-control"><span>Format</span><select value={formatId} onChange={event => setFormatId(event.target.value)}>{formatOptions.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}</select></label>
       <span className="result-count">{columns.length} speech columns · {Math.round(format.prepTimeSeconds / 60)} min prep</span>
+      <span className="flow-keyhint">Drag a card, or focus one and use ← → ↑ ↓ · Enter opens its speech · L links clash</span>
       {cards.length > 0 && <button type="button" className="quiet-link" onClick={() => { if (window.confirm('Clear this round’s flow? Cards are kept only in this browser, so this cannot be undone.')) setCards([]); }}>Clear round</button>}
     </div>
 
@@ -201,6 +218,9 @@ export function FlowLab({ learnerId, accessToken }: { learnerId: string; accessT
                 onDragEnd={() => setDrag(null)}
                 onDragOver={event => dragOver(event, column.index, card.id)}
                 onDrop={event => drop(event, column.index, column.side, card.id)}
+                onKeyDown={event => cardKeyDown(event, card)}
+                tabIndex={0}
+                aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown Enter L"
                 title="Drag to another speech or position"
               >
                 <div className="flow-card-top"><span>{card.kind}</span><span className="flow-status">{card.status}</span></div>
@@ -210,6 +230,7 @@ export function FlowLab({ learnerId, accessToken }: { learnerId: string; accessT
                 {card.source && <small>{card.source}</small>}
                 {parent && <small className="flow-parent-chip">answers · {parent.claim.slice(0, 48)}</small>}
                 {card.threadId && <small className="flow-thread-chip">⛓ clash thread</small>}
+                {droppedIds.has(card.id) && <small className="flow-drop-chip">⚑ unanswered after the opposing speech</small>}
                 <div className="flow-card-actions">
                   <select value={card.status} onChange={event => updateStatus(card.id, event.target.value as FlowCardStatus)} aria-label={`Status for ${card.claim.slice(0, 30)}`}>
                     {FLOW_STATUSES.map(status => <option key={status.id} value={status.id}>{status.label}</option>)}

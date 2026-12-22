@@ -108,4 +108,24 @@
   --vs-breakpoint-md: 48rem;
   --vs-breakpoint-lg: 64rem;
   --vs-breakpoint-xl: 90rem;
+
+  /* Editorial debate-console layer. These are aliases, not a second palette:
+     every value resolves through the active theme so the chamber keeps its
+     warm-ivory/obsidian character in light and dark. Components use --vd-*
+     instead of hardcoding a colour. */
+  --vd-bg: var(--canvas);
+  --vd-surface: var(--surface);
+  --vd-surface-raised: var(--surface-raised);
+  --vd-border: var(--line);
+  --vd-ink: var(--ink);
+  --vd-muted: var(--muted);
+  --vd-accent: var(--brand);
+  --vd-accent-strong: var(--brand-strong);
+  --vd-gold: var(--accent);
+  --vd-danger: var(--vs-color-danger-text);
+  --vd-success: var(--vs-color-success-text);
+  --vd-mono: var(--vs-font-mono);
+  --vd-serif: var(--vs-font-display);
+  --vd-hairline: 1px solid var(--vd-border);
+  --vd-radius: 0.25rem;
 }

@@ -46,6 +46,7 @@ import {
   friendlyAuthError, normalizeEmail, passwordStrength,
   validateCredentials, validateEmailAddress, validatePassword,
 } from './lib/auth/policy';
+import { completeMobileCallback, MOBILE_CALLBACK_URL, nativePlatformHint } from './lib/auth/mobile';
 import {
   firebaseConfigured, loadProfile, requestPasswordReset, resendConfirmationEmail,
   sendSignInLink, signInWithEmail, signInWithFirebaseSocial as bridgeFirebaseSocial,
@@ -334,12 +335,10 @@ export default function App() {
     if (!client) return;
     let alive = true;
     let remove: (() => void) | null = null;
-    void import('./lib/auth/mobile').then(async mobile => {
-      if (!alive || !mobile.nativePlatformHint(window)) return;
-      const bridge = await import('./lib/auth/native');
-      if (!alive) return;
+    void import('./lib/auth/native').then(async bridge => {
+      if (!alive || !nativePlatformHint(window)) return;
       const subscription = await bridge.onAppUrlOpen(url => {
-        void mobile.completeMobileCallback(client.auth, url).then(async outcome => {
+        void completeMobileCallback(client.auth, url).then(async outcome => {
           if (!outcome.handled) return;
           await bridge.closeAuthBrowser();
           if (outcome.error) setMessage({ type: 'error', text: outcome.error });
@@ -600,8 +599,7 @@ export default function App() {
     setBusy(true);
     try {
       sessionStorage.setItem(OAUTH_ROLE_STORAGE_KEY, roleMode);
-      const mobile = await import('./lib/auth/mobile');
-      const native = mobile.nativePlatformHint(window);
+      const native = nativePlatformHint(window);
       if (firebaseConfigured && !native) {
         // Firebase owns the popup; lib/auth bridges its credential into a
         // Supabase session (or falls back to Supabase OAuth redirect).
@@ -615,7 +613,7 @@ export default function App() {
       // of a web origin, and the system browser replaces the WebView.
       const result = await startOAuthFlow(supabase.auth, provider, window.location.origin, {
         settings: { url: supabaseProjectUrl, anonKey: supabaseAnonKey },
-        redirectTo: native ? mobile.MOBILE_CALLBACK_URL : undefined,
+        redirectTo: native ? MOBILE_CALLBACK_URL : undefined,
         navigate: native
           ? url => { void import('./lib/auth/native').then(bridge => bridge.openAuthBrowser(url)); }
           : undefined,
@@ -1158,7 +1156,7 @@ function StudentWorkspace(props: {
       <div className="sidebar-note"><span className="note-spark">✳</span><b>Built around your next step</b><p>Your progress is personal. This space has no public rankings.</p></div>
       <button className="account-row" onClick={signOut}><span className="account-avatar">{firstName.slice(0, 1).toUpperCase()}</span><span><b>{preview ? 'Exit preview' : firstName}</b><small>{preview ? 'Sample learning space' : 'Student account'}</small></span><span className="logout-icon">↗</span></button>
     </aside>
-    <main className="workspace-main"><header className="workspace-header"><div><p className="eyebrow purple">VERDICT SUPPORT <span className="crumb">/</span> STUDENT</p><h1>{activeTab === 'overview' ? 'Your development space' : activeTab === 'development' ? 'Skill development' : activeTab === 'motions' ? 'Motion library' : activeTab === 'paper' ? 'Custom paper builder' : activeTab === 'coach' ? 'AI debate coach' : activeTab === 'boards' ? 'Board studio' : activeTab === 'flow' ? 'Flow & delivery lab' : activeTab === 'tournament' ? 'Tournament room' : activeTab === 'prep' ? 'Prep room studio' : activeTab === 'tests' ? 'Test lab' : activeTab === 'admin' ? 'Admin & roles' : 'Development goals'}</h1></div><div className="header-right"><ThemePicker /><span className="privacy-pill"><i /> {preview ? 'SAMPLE WORKSPACE' : 'PRIVATE WORKSPACE'}</span><button className="avatar-button" onClick={signOut} aria-label={preview ? 'Exit preview' : 'Sign out'}>{firstName.slice(0, 1).toUpperCase()}</button></div></header>
+    <main className="workspace-main"><header className="workspace-header"><div><p className="eyebrow purple">VERDICT SUPPORT <span className="crumb">/</span> STUDENT</p><h1>{activeTab === 'overview' ? 'Your development space' : activeTab === 'development' ? 'Skill development' : activeTab === 'motions' ? 'Motion library' : activeTab === 'paper' ? 'Custom paper builder' : activeTab === 'coach' ? 'AI debate coach' : activeTab === 'boards' ? 'Board studio' : activeTab === 'flow' ? 'Flow & delivery lab' : activeTab === 'tournament' ? 'Tournament room' : activeTab === 'prep' ? 'Prep room studio' : activeTab === 'tests' ? 'Test lab' : activeTab === 'admin' ? 'Admin & roles' : 'Development goals'}</h1></div><div className="header-right"><ThemePicker /><span className="privacy-pill"><i /> {preview ? 'SAMPLE WORKSPACE' : supabase ? 'PRIVATE WORKSPACE' : 'LOCAL MODE'}</span><button className="avatar-button" onClick={signOut} aria-label={preview ? 'Exit preview' : 'Sign out'}>{firstName.slice(0, 1).toUpperCase()}</button></div></header>
       {guest && <aside className="guest-banner"><div><b>You are using a guest ID.</b><span>Your progress is saved on this device. Add an email so it survives clearing this browser.</span></div><button type="button" className="button secondary" onClick={onLinkGuest}>Add an email <span aria-hidden="true">↗</span></button></aside>}
       {preview && <aside className="sample-banner"><div><b>Sample workspace</b><span>Illustrative learner records. Your edits stay in this browser.</span></div><div><button type="button" onClick={onResetPreview}>Reset sample</button><button type="button" onClick={signOut}>Exit preview</button></div></aside>}
       {message && <Notice message={message} />}
@@ -1439,7 +1437,7 @@ function MentorEntry({ profile, signOut }: { profile: Profile; signOut: () => vo
   }
 
   return <div className="mentor-shell"><aside className="mentor-sidebar"><a className="workspace-brand"><span className="mini-glyph">V</span><span>verdict <small>SUPPORT</small></span></a><div className="mentor-role-card"><span className="mentor-avatar">M</span><div><b>{profile.display_name || 'Mentor'}</b><small>Authorised mentor</small></div></div><p className="nav-caption">MENTOR WORKSPACE</p><div className="mentor-nav current">▤ <span>My students</span></div><div className="mentor-assurance"><b>Student-centred support</b><p>Only students assigned to your account appear here. No public scores or rankings.</p></div><button className="account-row" onClick={signOut}><span className="account-avatar">{(profile.display_name || 'M').slice(0, 1)}</span><span><b>Sign out</b><small>End this session</small></span><span className="logout-icon">↗</span></button></aside>
-    <main className="mentor-main"><header className="workspace-header"><div><p className="eyebrow purple">VERDICT SUPPORT <span className="crumb">/</span> MENTOR</p><h1>Support growth, one conversation at a time.</h1></div><div className="header-right"><ThemePicker /><span className="privacy-pill"><i /> ASSIGNED STUDENTS ONLY</span></div></header>
+    <main className="mentor-main"><header className="workspace-header"><div><p className="eyebrow purple">VERDICT SUPPORT <span className="crumb">/</span> MENTOR</p><h1>Support growth, one conversation at a time.</h1></div><div className="header-right"><ThemePicker /><span className="privacy-pill"><i /> {supabase ? 'ASSIGNED STUDENTS ONLY' : 'LOCAL MODE'}</span></div></header>
       {error && <div className="notice-message error">Some mentor records could not be loaded. {error}</div>}{notice && <div className="notice-message success" role="status">{notice}</div>}
       <section className="mentor-welcome"><div><span className="date-chip">YOUR MENTORING SPACE</span><h2>Welcome, {profile.display_name?.split(' ')[0] || 'mentor'}.</h2><p>Make feedback specific, supportive and practical.</p></div><button className="button primary" onClick={() => setModalOpen(true)} disabled={!students.length}>＋ Write feedback</button></section>
       <section className="metric-row mentor-metrics"><article><span className="metric-icon violet">◎</span><div><small>Students assigned to you</small><b>{loading ? '—' : students.length}</b><span>Authorised relationships only</span></div></article><article><span className="metric-icon sand">↗</span><div><small>Debates recorded</small><b>{loading ? '—' : debates.length}</b><span>Across your assigned students</span></div></article><article><span className="metric-icon mint">✎</span><div><small>Feedback entries</small><b>{loading ? '—' : feedback.length}</b><span>Shared with students</span></div></article></section>

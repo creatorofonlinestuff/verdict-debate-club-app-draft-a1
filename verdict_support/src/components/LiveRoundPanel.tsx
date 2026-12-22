@@ -163,6 +163,21 @@ export function LiveRoundPanel({ formatId, columns, cards }: { formatId: string;
   const progress = Math.max(0, Math.min(100, Math.round((snapshot.elapsedMs / Math.max(1, snapshot.durationSeconds * 1000)) * 100)));
   const prepRemaining = snapshot.prep.remainingMs;
   const prepProgress = Math.max(0, Math.min(100, Math.round((snapshot.prep.elapsedMs / Math.max(1, snapshot.prep.durationSeconds * 1000)) * 100)));
+  const poiOpenPercent = segment.poiAllowed ? Math.max(0, Math.min(100, (segment.protectedTimeSeconds / Math.max(1, segment.durationSeconds)) * 100)) : 0;
+  const poiClosePercent = segment.poiAllowed ? Math.max(poiOpenPercent, Math.min(100, ((segment.durationSeconds - segment.poiCloseBeforeEndSeconds) / Math.max(1, segment.durationSeconds)) * 100)) : 0;
+  const bellBadges = [
+    segment.protectedTimeSeconds > 0 ? { atSeconds: segment.protectedTimeSeconds, label: 'POIs open', kind: 'protected' } : null,
+    segment.poiAllowed && segment.poiCloseBeforeEndSeconds > 0 ? { atSeconds: segment.durationSeconds - segment.poiCloseBeforeEndSeconds, label: 'POIs close', kind: 'poi-close' } : null,
+    segment.durationSeconds > 90 ? { atSeconds: segment.durationSeconds - 60, label: '1 min left', kind: 'minute' } : null,
+    { atSeconds: segment.durationSeconds, label: 'Time', kind: 'time' },
+  ].filter((badge): badge is { atSeconds: number; label: string; kind: string } => Boolean(badge))
+    .sort((left, right) => left.atSeconds - right.atSeconds)
+    .reduce<{ atSeconds: number; label: string; kind: string }[]>((merged, badge) => {
+      const existing = merged.find(entry => entry.atSeconds === badge.atSeconds);
+      if (existing) existing.label = `${existing.label} · ${badge.label}`;
+      else merged.push({ ...badge });
+      return merged;
+    }, []);
 
   return <section className="surface live-round" aria-labelledby="liveRoundHeading">
     <div className="surface-heading">
@@ -182,6 +197,20 @@ export function LiveRoundPanel({ formatId, columns, cards }: { formatId: string;
           <span>{snapshot.overtimeMs > 0 ? `+${clock(snapshot.overtimeMs)} over` : `${clock(snapshot.elapsedMs)} spoken`}</span>
         </div>
         <div className="live-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress} aria-label="Speech progress"><i style={{ width: `${progress}%` }} /></div>
+        <div className={`live-floor-map ${segment.poiAllowed ? '' : 'no-poi'}`} aria-hidden="true">
+          <i className="protected" style={{ width: `${poiOpenPercent}%` }} />
+          <i className="poi-window" style={{ width: `${Math.max(0, poiClosePercent - poiOpenPercent)}%` }} />
+          <i className="closed" style={{ width: `${Math.max(0, 100 - poiClosePercent)}%` }} />
+          <b className="cursor" style={{ left: `${progress}%` }} />
+        </div>
+        <div className="live-floor-legend">
+          {segment.poiAllowed ? <><span><i className="protected" />Protected</span><span><i className="poi-window" />POI window</span><span><i className="closed" />Final minute</span></> : <span>No POIs in this speech</span>}
+        </div>
+        <div className="live-bells" aria-label="Bell schedule">
+          {bellBadges.map(badge => <span key={`${badge.kind}-${badge.atSeconds}`} className={`${badge.kind} ${snapshot.elapsedMs >= badge.atSeconds * 1000 ? 'passed' : ''}`}>
+            <b>{clock(badge.atSeconds * 1000)}</b>{badge.label}
+          </span>)}
+        </div>
         <div className="live-timer-actions">
           <button type="button" className="button primary" onClick={() => timerAction(timerState.timer.phase === 'running' ? 'pause' : timerState.timer.phase === 'paused' ? 'resume' : 'start')}>{timerState.timer.phase === 'running' ? 'Pause' : timerState.timer.phase === 'paused' ? 'Resume' : 'Start'}</button>
           <button type="button" className="button" onClick={() => timerAction('previous')} disabled={snapshot.segmentIndex === 0}>← Previous</button>
@@ -223,6 +252,7 @@ export function LiveRoundPanel({ formatId, columns, cards }: { formatId: string;
       </article>
     </div>
 
+    <div className="live-lower-grid">
     <article className="live-block live-speech" aria-label="Live speech transcription">
       <header><span>LIVE TRANSCRIPT · {segment.name}</span><b className={listening ? 'listening' : ''}>{listening ? '● listening' : live.running ? 'capturing' : 'idle'}</b></header>
       <div className="live-speech-actions">
@@ -266,5 +296,6 @@ export function LiveRoundPanel({ formatId, columns, cards }: { formatId: string;
         {ballot.fallacyAlerts.length > 0 && <div className="live-chips warning">{ballot.fallacyAlerts.map(alert => <i key={`${alert.cardId}-${alert.flag.id}`}>{alert.flag.label} <b>{alert.segmentIndex + 1}</b></i>)}</div>}
       </div>}
     </article>
+    </div>
   </section>;
 }

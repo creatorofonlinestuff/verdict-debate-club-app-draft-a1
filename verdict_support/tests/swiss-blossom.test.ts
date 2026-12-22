@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  minWeightMaxMatching, powerPair, powerPairCost, scoreBrackets, verifySideBalance,
+  byeSpeakerPoints, minWeightMaxMatching, powerPair, powerPairCost, scoreBrackets, verifySideBalance,
   type PowerEntrant,
 } from '../src/lib/math/swissBlossom.ts';
 
@@ -163,6 +163,62 @@ test('score brackets merge an odd group into the next one', () => {
   assert.equal(merged.length, 1);
   assert.equal(merged[0].merged, true);
   assert.equal(merged[0].entrants.length, 8);
+});
+
+test('an odd field never repeats a bye and bye speaker points use the field average', () => {
+  const field: PowerEntrant[] = [
+    { id: 'a', points: 3, speakerPoints: 85 },
+    { id: 'b', points: 3, speakerPoints: 80 },
+    { id: 'c', points: 2, speakerPoints: 70 },
+    { id: 'd', points: 1, speakerPoints: 60 },
+    { id: 'e', points: 0, speakerPoints: 50 },
+  ];
+  const first = powerPair(field);
+  assert.equal(first.bye, 'e');
+  const repeatField = field.map(entrant => entrant.id === 'e' ? { ...entrant, hadBye: true } : entrant);
+  const second = powerPair(repeatField);
+  assert.notEqual(second.bye, 'e');
+  assert.equal(second.bye, 'd');
+  assert.equal(byeSpeakerPoints(field, 'e'), 69);
+  assert.equal(byeSpeakerPoints(field, 'a', { mode: 'own' }), 85);
+  assert.equal(byeSpeakerPoints([], 'x'), 0);
+});
+
+test('speaker points order equal-win brackets before pairing', () => {
+  const brackets = scoreBrackets([
+    { id: 'low', points: 2, speakerPoints: 70 },
+    { id: 'high', points: 2, speakerPoints: 90 },
+    { id: 'mid', points: 2, speakerPoints: 80 },
+  ]);
+  assert.equal(brackets.length, 1);
+  assert.deepEqual(brackets[0].entrants, ['high', 'mid', 'low']);
+});
+
+test('BTD overlap steers pairing away from uninformative pairs', () => {
+  const field: PowerEntrant[] = ['a', 'b', 'c', 'd'].map(id => ({ id, points: 1, mu: 25 }));
+  const result = powerPair(field, {
+    skillWeight: 0,
+    rematchWeight: 0,
+    sideWeight: 0,
+    clubWeight: 0,
+    btd: { strength: { a: 0, b: 0, c: 0, d: 0 }, overlap: { a: { b: 0 } } },
+    btdOverlapWeight: 100,
+  });
+  assert.equal(result.pairs.length, 2);
+  assert.equal(result.pairs.some(pair => [pair.prop, pair.opp].sort().join('~') === 'a~b'), false);
+});
+
+test('a same-club conflict forces a pull-down instead of an illegal pair', () => {
+  const field: PowerEntrant[] = [
+    { id: 'a', points: 2, club: 'North' },
+    { id: 'b', points: 2, club: 'North' },
+    { id: 'c', points: 1, club: 'South' },
+    { id: 'd', points: 1, club: 'East' },
+  ];
+  const result = powerPair(field, { conflicts: [['a', 'b']] });
+  assert.equal(result.pairs.length, 2);
+  assert.equal(result.pairs.some(pair => [pair.prop, pair.opp].sort().join('~') === 'a~b'), false);
+  assert.ok(result.warnings.some(warning => /no legal pairing/.test(warning)));
 });
 
 test('BTD mode prices scaled theta and low posterior overlap', () => {

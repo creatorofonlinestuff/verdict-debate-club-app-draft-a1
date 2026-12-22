@@ -776,3 +776,248 @@
   .live-timer-actions .quiet-link { margin-left: 0; }
   .flow-board { grid-auto-columns: minmax(12.5rem, 85vw); }
 }
+
+/* ---- Editorial chamber refinement --------------------------------------
+   A flow sheet, not a SaaS dashboard: hairline rules, tabular numerals,
+   flat surfaces and a docked console. Every colour resolves through --vd-*
+   (which aliases the active theme), never a hardcoded palette. */
+.flow-lab { --flow-radius: var(--vd-radius); }
+.flow-board {
+  scrollbar-width: thin;
+  scrollbar-color: var(--vd-border) transparent;
+  overscroll-behavior-x: contain;
+}
+.flow-column {
+  border-radius: var(--vd-radius);
+  border-top-width: 2px;
+  background: var(--vd-surface);
+}
+.flow-card {
+  border-radius: var(--vd-radius);
+  box-shadow: none;
+  font-variant-numeric: tabular-nums;
+}
+.flow-card:focus-visible {
+  outline: 2px solid var(--vs-color-focus);
+  outline-offset: 2px;
+}
+.flow-card > b { letter-spacing: -0.005em; }
+.flow-keyhint {
+  color: var(--vd-muted);
+  font-size: var(--vs-text-2xs);
+  line-height: var(--vs-leading-snug);
+}
+.flow-drop-chip {
+  padding-left: var(--vs-space-2);
+  border-left: 2px solid var(--vd-danger);
+  color: var(--vd-danger) !important;
+  font-style: normal !important;
+}
+.flow-move button:focus-visible,
+.flow-card-actions button:focus-visible,
+.flow-add:focus-visible {
+  outline: 2px solid var(--vs-color-focus);
+  outline-offset: 1px;
+}
+
+/* Console shell */
+.live-round .surface-heading h2 { font-family: var(--vd-serif); letter-spacing: -0.01em; }
+.live-block {
+  border-radius: var(--vd-radius);
+  background: var(--vd-surface);
+  box-shadow: none;
+}
+.live-block > header {
+  padding-bottom: var(--vs-space-2);
+  border-bottom: var(--vd-hairline);
+}
+.live-block > header b {
+  font-family: var(--vd-mono);
+  font-size: var(--vs-text-2xs);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.live-clock b {
+  font-family: var(--vd-mono);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+.live-prep b,
+.live-pacing b,
+.live-poi-stats b,
+.live-score-grid b,
+.live-transcript time,
+.live-bells b {
+  font-family: var(--vd-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Docked layout: timer + POI rail, speech + ballot rail */
+.live-console-grid {
+  grid-template-columns: minmax(0, 1.6fr) minmax(15rem, 0.7fr);
+  align-items: start;
+}
+.live-lower-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(16rem, 0.65fr);
+  gap: var(--vs-space-3);
+  align-items: start;
+}
+.live-poi,
+.live-adjudication {
+  position: sticky;
+  top: var(--vs-space-3);
+  max-height: calc(100vh - 7rem);
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.live-poi-list { max-height: 14rem; overflow-y: auto; scrollbar-width: thin; }
+.live-rfd { max-height: 20rem; overflow-y: auto; scrollbar-width: thin; }
+.live-transcript { scrollbar-width: thin; }
+
+/* Protected / POI / final-minute floor map */
+.live-floor-map {
+  position: relative;
+  display: flex;
+  height: 0.7rem;
+  overflow: hidden;
+  border: var(--vd-hairline);
+  border-radius: 2px;
+  background: var(--surface-soft);
+}
+.live-floor-map i { display: block; height: 100%; }
+.live-floor-map .protected { background: var(--vd-accent); }
+.live-floor-map .poi-window { background: color-mix(in srgb, var(--vd-gold) 55%, var(--vd-surface)); }
+.live-floor-map .closed { background: color-mix(in srgb, var(--vd-border) 60%, var(--vd-surface)); }
+.live-floor-map .cursor {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--vd-ink);
+  transition: left 0.3s linear;
+}
+.live-floor-map.no-poi .closed { flex: 1; }
+.live-floor-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--vs-space-3);
+  color: var(--vd-muted);
+  font-size: var(--vs-text-2xs);
+}
+.live-floor-legend span { display: inline-flex; align-items: center; gap: 0.35em; }
+.live-floor-legend i { width: 0.6rem; height: 0.6rem; border-radius: 1px; }
+.live-floor-legend i.protected { background: var(--vd-accent); }
+.live-floor-legend i.poi-window { background: color-mix(in srgb, var(--vd-gold) 55%, var(--vd-surface)); }
+.live-floor-legend i.closed { background: color-mix(in srgb, var(--vd-border) 60%, var(--vd-surface)); }
+
+/* Bell badges */
+.live-bells { display: flex; flex-wrap: wrap; gap: var(--vs-space-1); }
+.live-bells span {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.4em;
+  padding: 0.2em 0.5em;
+  border: var(--vd-hairline);
+  border-radius: var(--vd-radius);
+  color: var(--vd-muted);
+  font-size: var(--vs-text-2xs);
+}
+.live-bells span b { color: var(--vd-ink); }
+.live-bells span.passed {
+  border-color: var(--vd-accent);
+  background: color-mix(in srgb, var(--vd-accent) 10%, var(--vd-surface));
+  color: var(--vd-accent-strong);
+}
+.live-bells span.time.passed {
+  border-color: var(--vd-danger);
+  background: color-mix(in srgb, var(--vd-danger) 10%, var(--vd-surface));
+  color: var(--vd-danger);
+}
+
+/* Ballot drawer */
+.live-ballot-head {
+  border: var(--vd-hairline);
+  border-left: 3px solid var(--vd-accent);
+  border-radius: var(--vd-radius);
+  background: var(--vd-surface-raised);
+}
+.live-score-grid > div { border-radius: var(--vd-radius); border-top: 2px solid var(--vd-accent); }
+.live-rfd p { font-size: var(--vs-text-sm); line-height: var(--vs-leading-normal); }
+.live-rfd p:first-child { font-family: var(--vd-serif); font-size: var(--vs-text-md); }
+.live-rfd p:first-child::first-letter { color: var(--vd-accent-strong); }
+
+/* Touch: the arrow controls are the drag alternative on phones */
+@media (pointer: coarse) {
+  .live-block button,
+  .flow-move button,
+  .flow-card-actions button,
+  .flow-add {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+  .flow-card { touch-action: manipulation; }
+}
+
+@media (max-width: 900px) {
+  .live-console-grid,
+  .live-lower-grid { grid-template-columns: 1fr; }
+  .live-poi,
+  .live-adjudication { position: static; max-height: none; overflow: visible; }
+  .live-poi-list { max-height: 16rem; }
+}
+
+@media (max-width: 640px) {
+  .live-round .surface-heading { align-items: flex-start; }
+  .live-window { align-self: flex-start; }
+  .live-clock b { font-size: clamp(2.4rem, 14vw, 3.4rem); }
+  .live-pacing { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .live-score-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .live-timer-actions .button { flex: 1 1 auto; }
+  .live-bells span { flex: 1 1 6rem; justify-content: space-between; }
+  .flow-board { grid-auto-columns: minmax(12.5rem, 88vw); }
+  .flow-toolbar .quiet-link { margin-left: 0; }
+  .flow-card-tools { align-items: flex-start; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-floor-map .cursor,
+  .live-progress i { transition: none; }
+}
+
+/* Square, mono controls inside the console - no pill-shaped SaaS buttons. */
+.live-round .button,
+.live-round .live-prep-actions button,
+.live-round .live-poi-actions button {
+  border-radius: var(--vd-radius);
+  box-shadow: none;
+  font-family: var(--vd-mono);
+  font-size: var(--vs-text-2xs);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.live-round .button.primary {
+  border: 1px solid var(--vd-accent);
+  background: var(--vd-accent);
+  color: var(--vd-surface);
+}
+.live-round .button:not(.primary) {
+  border: 1px solid var(--vd-border);
+  background: transparent;
+  color: var(--vd-ink);
+}
+.live-round .button:disabled { opacity: 0.45; }
+.live-round .quiet-link {
+  font-family: var(--vd-mono);
+  font-size: var(--vs-text-2xs);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.live-timer-actions { align-items: stretch; }
+
+@media (max-width: 640px) {
+  /* In a column flex container a flex-basis becomes a height; keep fields natural. */
+  .live-manual .field,
+  .live-adjudication-input .field { flex: 0 0 auto; }
+}

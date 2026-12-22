@@ -40,6 +40,9 @@ create table if not exists public.debate_club_members (
   primary key (club_id, user_id)
 );
 
+-- Formats can be shared with a club after the clubs table exists.
+alter table public.debate_formats add column if not exists club_id uuid references public.debate_clubs(id) on delete set null;
+
 -- 3. Rounds -------------------------------------------------------------------
 create table if not exists public.debate_rounds (
   id uuid primary key default gen_random_uuid(),
@@ -132,6 +135,7 @@ create table if not exists public.round_ballots (
   clash jsonb not null default '{}'::jsonb check (jsonb_typeof(clash) = 'object'),
   fallacy_alerts jsonb not null default '[]'::jsonb check (jsonb_typeof(fallacy_alerts) = 'array'),
   sealed boolean not null default false,
+  sealed_at timestamptz,
   created_by uuid not null references public.profiles(id) on delete cascade,
   created_at timestamptz not null default now(),
   unique (round_id, created_by)
@@ -144,6 +148,7 @@ create table if not exists public.debate_rubrics (
   format_slug text not null default 'wsdc',
   is_system boolean not null default false,
   created_by uuid references public.profiles(id) on delete cascade,
+  club_id uuid references public.debate_clubs(id) on delete set null,
   -- [{ id, label, weight, descriptors: { 1: '...', 2: '...' } }]
   criteria jsonb not null default '[]'::jsonb check (jsonb_typeof(criteria) = 'array'),
   -- { min, max, band, scale: 'wsdc' | 'bp' | 'points' }
@@ -164,6 +169,7 @@ create table if not exists public.prep_room_locks (
 
 -- Indexes ---------------------------------------------------------------------
 create index if not exists debate_formats_owner_idx on public.debate_formats(created_by);
+create index if not exists debate_formats_club_idx on public.debate_formats(club_id);
 create index if not exists debate_clubs_owner_idx on public.debate_clubs(owner_id);
 create index if not exists debate_club_members_user_idx on public.debate_club_members(user_id);
 create index if not exists debate_rounds_club_idx on public.debate_rounds(club_id, created_at desc);
@@ -179,6 +185,114 @@ create index if not exists speech_telemetry_metrics_gin on public.speech_telemet
 create index if not exists poi_events_round_idx on public.poi_events(round_id, segment_index, offered_at);
 create index if not exists round_ballots_round_idx on public.round_ballots(round_id, created_at desc);
 create index if not exists debate_rubrics_owner_idx on public.debate_rubrics(created_by);
+create index if not exists debate_rubrics_club_idx on public.debate_rubrics(club_id);
+
+-- Re-runs on a database that already has the table still get the seal column.
+alter table public.round_ballots add column if not exists sealed_at timestamptz;
+
+-- Access helpers --------------------------------------------------------------
+-- Security definer so a policy never re-enters RLS on another table (which can
+-- recurse: clubs -> members -> clubs) and so the checks stay fast. The search
+-- path is pinned, and execute is limited to signed-in users below.
+create or replace function public.is_club_member(target_club uuid)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select exists (
+    select 1 from public.debate_club_members m
+    where m.club_id = target_club and m.user_id = auth.uid()
+  );
+$$;
+
+create or replace function public.is_club_admin(target_club uuid)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select exists (
+    select 1 from public.debate_clubs c
+    where c.id = target_club and c.owner_id = auth.uid()
+  ) or exists (
+    select 1 from public.debate_club_members m
+    where m.club_id = target_club and m.user_id = auth.uid() and m.role = 'coach'
+  );
+$$;
+
+create or replace function public.can_view_round(target_round uuid)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select exists (
+    select 1 from public.debate_rounds r
+    where r.id = target_round
+      and (
+        r.created_by = auth.uid()
+        or public.is_assigned_mentor(r.created_by)
+        or exists (select 1 from public.round_participants p where p.round_id = r.id and p.user_id = auth.uid())
+        or (r.club_id is not null and public.is_club_member(r.club_id))
+      )
+  );
+$$;
+
+create or replace function public.can_manage_round(target_round uuid)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select exists (
+    select 1 from public.debate_rounds r
+    where r.id = target_round
+      and (
+        r.created_by = auth.uid()
+        or (r.club_id is not null and public.is_club_admin(r.club_id))
+      )
+  );
+$$;
+
+create or replace function public.is_round_judge(target_round uuid)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select exists (
+    select 1 from public.round_participants p
+    where p.round_id = target_round and p.user_id = auth.uid() and p.role = 'judge'
+  );
+$$;
+
+create or replace function public.is_round_speaker(target_round uuid, target_side text default null)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select exists (
+    select 1 from public.round_participants p
+    where p.round_id = target_round
+      and p.user_id = auth.uid()
+      and p.role = 'speaker'
+      and (target_side is null or p.side = target_side)
+  );
+$$;
+
+-- A round is writable by participants only while it is live.
+create or replace function public.can_contribute_round(target_round uuid)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select exists (select 1 from public.debate_rounds r where r.id = target_round and r.status = 'live')
+    and public.can_view_round(target_round);
+$$;
+
+revoke all on function public.is_club_member(uuid) from public;
+revoke all on function public.is_club_admin(uuid) from public;
+revoke all on function public.can_view_round(uuid) from public;
+revoke all on function public.can_manage_round(uuid) from public;
+revoke all on function public.is_round_judge(uuid) from public;
+revoke all on function public.is_round_speaker(uuid, text) from public;
+revoke all on function public.can_contribute_round(uuid) from public;
+grant execute on function public.is_club_member(uuid) to authenticated;
+grant execute on function public.is_club_admin(uuid) to authenticated;
+grant execute on function public.can_view_round(uuid) to authenticated;
+grant execute on function public.can_manage_round(uuid) to authenticated;
+grant execute on function public.is_round_judge(uuid) to authenticated;
+grant execute on function public.is_round_speaker(uuid, text) to authenticated;
+grant execute on function public.can_contribute_round(uuid) to authenticated;
 
 -- Row level security ----------------------------------------------------------
 alter table public.debate_formats enable row level security;
@@ -197,26 +311,26 @@ alter table public.prep_room_locks enable row level security;
 drop policy if exists "Read system and own debate formats" on public.debate_formats;
 create policy "Read system and own debate formats" on public.debate_formats
   for select to authenticated
-  using (is_system or created_by = auth.uid() or public.is_assigned_mentor(created_by));
+  using (is_system or created_by = auth.uid() or public.is_assigned_mentor(created_by) or (club_id is not null and public.is_club_member(club_id)));
 drop policy if exists "Create own debate formats" on public.debate_formats;
 create policy "Create own debate formats" on public.debate_formats
   for insert to authenticated
-  with check (created_by = auth.uid() and not is_system);
+  with check (created_by = auth.uid() and not is_system and (club_id is null or public.is_club_member(club_id)));
 drop policy if exists "Update own debate formats" on public.debate_formats;
 create policy "Update own debate formats" on public.debate_formats
   for update to authenticated
-  using (created_by = auth.uid())
-  with check (created_by = auth.uid());
+  using (created_by = auth.uid() or (club_id is not null and public.is_club_admin(club_id)))
+  with check (created_by = auth.uid() or (club_id is not null and public.is_club_admin(club_id)));
 drop policy if exists "Delete own debate formats" on public.debate_formats;
 create policy "Delete own debate formats" on public.debate_formats
   for delete to authenticated
-  using (created_by = auth.uid());
+  using (created_by = auth.uid() or (club_id is not null and public.is_club_admin(club_id)));
 
 -- Clubs: members can read; the owner manages.
 drop policy if exists "Members read clubs" on public.debate_clubs;
 create policy "Members read clubs" on public.debate_clubs
   for select to authenticated
-  using (owner_id = auth.uid() or exists (select 1 from public.debate_club_members m where m.club_id = id and m.user_id = auth.uid()));
+  using (owner_id = auth.uid() or public.is_club_member(id));
 drop policy if exists "Owners create clubs" on public.debate_clubs;
 create policy "Owners create clubs" on public.debate_clubs
   for insert to authenticated
@@ -231,41 +345,40 @@ create policy "Owners delete clubs" on public.debate_clubs
 drop policy if exists "Read own membership or as coach" on public.debate_club_members;
 create policy "Read own membership or as coach" on public.debate_club_members
   for select to authenticated
-  using (user_id = auth.uid() or exists (select 1 from public.debate_clubs c where c.id = club_id and c.owner_id = auth.uid()));
+  using (user_id = auth.uid() or public.is_club_admin(club_id));
 drop policy if exists "Owners manage club membership" on public.debate_club_members;
 create policy "Owners manage club membership" on public.debate_club_members
   for all to authenticated
-  using (exists (select 1 from public.debate_clubs c where c.id = club_id and c.owner_id = auth.uid()))
-  with check (exists (select 1 from public.debate_clubs c where c.id = club_id and c.owner_id = auth.uid()));
+  using (public.is_club_admin(club_id))
+  with check (public.is_club_admin(club_id));
 
 -- Rounds: owner, assigned mentor and seated participants can read.
 drop policy if exists "Read visible rounds" on public.debate_rounds;
 create policy "Read visible rounds" on public.debate_rounds
   for select to authenticated
-  using (
-    created_by = auth.uid()
-    or public.is_assigned_mentor(created_by)
-    or exists (select 1 from public.round_participants p where p.round_id = id and p.user_id = auth.uid())
-  );
+  using (public.can_view_round(id));
 drop policy if exists "Create own rounds" on public.debate_rounds;
 create policy "Create own rounds" on public.debate_rounds
-  for insert to authenticated with check (created_by = auth.uid());
+  for insert to authenticated
+  with check (created_by = auth.uid() and (club_id is null or public.is_club_member(club_id)));
 drop policy if exists "Manage own rounds" on public.debate_rounds;
 create policy "Manage own rounds" on public.debate_rounds
-  for update to authenticated using (created_by = auth.uid()) with check (created_by = auth.uid());
+  for update to authenticated
+  using (public.can_manage_round(id))
+  with check (public.can_manage_round(id));
 drop policy if exists "Delete own rounds" on public.debate_rounds;
 create policy "Delete own rounds" on public.debate_rounds
-  for delete to authenticated using (created_by = auth.uid());
+  for delete to authenticated using (public.can_manage_round(id));
 
 drop policy if exists "Read round participants" on public.round_participants;
 create policy "Read round participants" on public.round_participants
   for select to authenticated
-  using (exists (select 1 from public.debate_rounds r where r.id = round_id and (r.created_by = auth.uid() or public.is_assigned_mentor(r.created_by) or exists (select 1 from public.round_participants p where p.round_id = r.id and p.user_id = auth.uid()))));
+  using (user_id = auth.uid() or public.can_view_round(round_id));
 drop policy if exists "Manage round participants" on public.round_participants;
 create policy "Manage round participants" on public.round_participants
   for all to authenticated
-  using (exists (select 1 from public.debate_rounds r where r.id = round_id and r.created_by = auth.uid()))
-  with check (exists (select 1 from public.debate_rounds r where r.id = round_id and r.created_by = auth.uid()));
+  using (public.can_manage_round(round_id))
+  with check (public.can_manage_round(round_id));
 
 -- Shared round-child policy: anyone who can see the round can contribute to the flow.
 do $$
@@ -277,20 +390,14 @@ begin
     execute format($policy$
       create policy "Read round children" on public.%I
         for select to authenticated
-        using (exists (
-          select 1 from public.debate_rounds r
-          where r.id = round_id
-            and (r.created_by = auth.uid()
-              or public.is_assigned_mentor(r.created_by)
-              or exists (select 1 from public.round_participants p where p.round_id = r.id and p.user_id = auth.uid()))
-        ))
+        using (public.can_view_round(round_id))
     $policy$, table_name);
     execute format('drop policy if exists "Write round children" on public.%I', table_name);
     execute format($policy$
       create policy "Write round children" on public.%I
         for all to authenticated
-        using (exists (select 1 from public.debate_rounds r where r.id = round_id and r.created_by = auth.uid()))
-        with check (exists (select 1 from public.debate_rounds r where r.id = round_id and r.created_by = auth.uid()))
+        using (public.can_manage_round(round_id))
+        with check (public.can_manage_round(round_id))
     $policy$, table_name);
   end loop;
 end
@@ -300,55 +407,56 @@ $$;
 drop policy if exists "Participants add flow" on public.flow_nodes;
 create policy "Participants add flow" on public.flow_nodes
   for insert to authenticated
-  with check (
-    author_id = auth.uid()
-    and exists (select 1 from public.debate_rounds r where r.id = round_id and r.status = 'live'
-      and exists (select 1 from public.round_participants p where p.round_id = r.id and p.user_id = auth.uid()))
-  );
+  with check (author_id = auth.uid() and public.can_contribute_round(round_id));
 drop policy if exists "Participants add telemetry" on public.speech_telemetry;
 create policy "Participants add telemetry" on public.speech_telemetry
   for insert to authenticated
+  with check (created_by = auth.uid() and public.can_contribute_round(round_id));
+-- A POI can only be offered by a seated speaker of the side it claims to be from.
+drop policy if exists "Participants offer POIs" on public.poi_events;
+create policy "Participants offer POIs" on public.poi_events
+  for insert to authenticated
   with check (
-    created_by = auth.uid()
-    and exists (select 1 from public.debate_rounds r where r.id = round_id and r.status = 'live'
-      and exists (select 1 from public.round_participants p where p.round_id = r.id and p.user_id = auth.uid()))
+    public.can_contribute_round(round_id)
+    and public.is_round_speaker(round_id, from_side)
   );
 
 -- Ballots: readable with the round; written by judges or the organiser.
 drop policy if exists "Read round ballots" on public.round_ballots;
 create policy "Read round ballots" on public.round_ballots
   for select to authenticated
-  using (exists (select 1 from public.debate_rounds r where r.id = round_id and (r.created_by = auth.uid() or public.is_assigned_mentor(r.created_by) or exists (select 1 from public.round_participants p where p.round_id = r.id and p.user_id = auth.uid()))));
+  using (public.can_view_round(round_id));
 drop policy if exists "Judges write ballots" on public.round_ballots;
 create policy "Judges write ballots" on public.round_ballots
   for insert to authenticated
   with check (
     created_by = auth.uid()
-    and exists (
-      select 1 from public.debate_rounds r
-      where r.id = round_id
-        and (r.created_by = auth.uid()
-          or exists (select 1 from public.round_participants p where p.round_id = r.id and p.user_id = auth.uid() and p.role = 'judge'))
-    )
+    and (public.can_manage_round(round_id) or public.is_round_judge(round_id))
   );
 drop policy if exists "Judges update own ballots" on public.round_ballots;
 create policy "Judges update own ballots" on public.round_ballots
-  for update to authenticated using (created_by = auth.uid() and not sealed) with check (created_by = auth.uid());
+  for update to authenticated
+  using (created_by = auth.uid() and not sealed)
+  with check (created_by = auth.uid());
 
 -- Rubrics follow the boards pattern.
 drop policy if exists "Read system and own debate rubrics" on public.debate_rubrics;
 create policy "Read system and own debate rubrics" on public.debate_rubrics
   for select to authenticated
-  using (is_system or created_by = auth.uid() or public.is_assigned_mentor(created_by));
+  using (is_system or created_by = auth.uid() or public.is_assigned_mentor(created_by) or (club_id is not null and public.is_club_member(club_id)));
 drop policy if exists "Create own debate rubrics" on public.debate_rubrics;
 create policy "Create own debate rubrics" on public.debate_rubrics
-  for insert to authenticated with check (created_by = auth.uid() and not is_system);
+  for insert to authenticated
+  with check (created_by = auth.uid() and not is_system and (club_id is null or public.is_club_member(club_id)));
 drop policy if exists "Update own debate rubrics" on public.debate_rubrics;
 create policy "Update own debate rubrics" on public.debate_rubrics
-  for update to authenticated using (created_by = auth.uid()) with check (created_by = auth.uid());
+  for update to authenticated
+  using (created_by = auth.uid() or (club_id is not null and public.is_club_admin(club_id)))
+  with check (created_by = auth.uid() or (club_id is not null and public.is_club_admin(club_id)));
 drop policy if exists "Delete own debate rubrics" on public.debate_rubrics;
 create policy "Delete own debate rubrics" on public.debate_rubrics
-  for delete to authenticated using (created_by = auth.uid());
+  for delete to authenticated
+  using (created_by = auth.uid() or (club_id is not null and public.is_club_admin(club_id)));
 
 -- updated_at triggers ---------------------------------------------------------
 create or replace function public.touch_debate_updated_at()
@@ -369,6 +477,103 @@ begin
     execute format('drop trigger if exists %I on public.%I', table_name || '_touch', table_name);
     execute format('create trigger %I before update on public.%I for each row execute function public.touch_debate_updated_at()', table_name || '_touch', table_name);
   end loop;
+end
+$$;
+
+-- Integrity triggers ----------------------------------------------------------
+-- A clash parent must be a flow node in the same round, and the parent chain
+-- must stay acyclic. This is defence in depth behind the RLS policy.
+create or replace function public.enforce_flow_node_round()
+returns trigger
+language plpgsql
+as $$
+begin
+  if new.parent_id is null then return new; end if;
+  if new.parent_id = new.id then raise exception 'A flow node cannot answer itself.'; end if;
+  if not exists (select 1 from public.flow_nodes p where p.id = new.parent_id and p.round_id = new.round_id) then
+    raise exception 'The parent flow node must belong to the same round.';
+  end if;
+  if exists (
+    with recursive chain as (
+      select f.id, f.parent_id from public.flow_nodes f where f.id = new.parent_id
+      union
+      select f.id, f.parent_id from public.flow_nodes f join chain c on f.id = c.parent_id
+    )
+    select 1 from chain where id = new.id
+  ) then
+    raise exception 'That clash link would create a cycle.';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists flow_nodes_same_round on public.flow_nodes;
+create trigger flow_nodes_same_round
+  before insert or update of parent_id, round_id on public.flow_nodes
+  for each row execute function public.enforce_flow_node_round();
+
+-- A sealed ballot is immutable: no update, no unseal, no delete.
+create or replace function public.protect_sealed_ballot()
+returns trigger
+language plpgsql
+as $$
+begin
+  if tg_op = 'DELETE' then
+    if old.sealed then raise exception 'Sealed ballots cannot be deleted.'; end if;
+    return old;
+  end if;
+  if tg_op = 'INSERT' then
+    new.sealed_at = case when new.sealed then now() else null end;
+    return new;
+  end if;
+  if old.sealed then raise exception 'Sealed ballots are immutable.'; end if;
+  new.sealed_at = case when new.sealed then now() else null end;
+  return new;
+end;
+$$;
+
+drop trigger if exists round_ballots_sealed on public.round_ballots;
+create trigger round_ballots_sealed
+  before insert or update or delete on public.round_ballots
+  for each row execute function public.protect_sealed_ballot();
+
+-- Once prep is locked, only a round manager can change the outline or unlock it.
+create or replace function public.protect_locked_prep()
+returns trigger
+language plpgsql
+as $$
+begin
+  if old.locked
+    and auth.uid() is not null
+    and not public.can_manage_round(old.round_id)
+    and (new.locked is distinct from old.locked or new.outline is distinct from old.outline)
+  then
+    raise exception 'Prep is locked for this round.';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists prep_room_locks_guard on public.prep_room_locks;
+create trigger prep_room_locks_guard
+  before update on public.prep_room_locks
+  for each row execute function public.protect_locked_prep();
+
+-- Realtime: the live flow, POIs and round state stream to clients. Supabase
+-- Realtime still applies the RLS policies above to every subscribed row, so a
+-- member of club A never receives a row from club B.
+do $$
+declare
+  table_name text;
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+    foreach table_name in array array['debate_rounds', 'flow_nodes', 'poi_events', 'round_ballots', 'prep_room_locks', 'speech_telemetry'] loop
+      begin
+        execute format('alter publication supabase_realtime add table public.%I', table_name);
+      exception when duplicate_object then null;
+      end;
+    end loop;
+  end if;
 end
 $$;
 

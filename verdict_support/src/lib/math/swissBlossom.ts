@@ -202,6 +202,23 @@ export function powerByeCost(entrant: PowerEntrant, options: PowerPairingOptions
 }
 
 /**
+ * Speaker points to award a bye. The default is the field average, so a bye
+ * neither inflates nor deflates the tab; `own` keeps the entrant's own average
+ * when it is known. Both are rounded to two places like a printed tab.
+ */
+export function byeSpeakerPoints(field: PowerEntrant[], byeId: string, options: { mode?: 'field-average' | 'own' } = {}): number {
+  const values = (Array.isArray(field) ? field : [])
+    .map(entrant => Number(entrant.speakerPoints))
+    .filter(value => Number.isFinite(value) && value > 0);
+  const average = values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0;
+  if ((options.mode ?? 'field-average') === 'own') {
+    const own = Number(field.find(entrant => entrant.id === byeId)?.speakerPoints);
+    return round(Number.isFinite(own) && own > 0 ? own : average, 2);
+  }
+  return round(average, 2);
+}
+
+/**
  * Cut a sorted field into even score brackets. A group with an odd head count
  * is merged into the next group, exactly like a Swiss float, so bracket order
  * can never invert.
@@ -410,13 +427,23 @@ export function powerPair(entrants: PowerEntrant[], options: PowerPairingOptions
     .map(([first, second]) => [String(first), String(second)].sort().join('~')));
   const isConflict = (first: PowerEntrant, second: PowerEntrant): boolean => conflictKeys.has([first.id, second.id].sort().join('~'));
 
-  const bracketList = scoreBrackets(field);
+  // The bye is chosen before the matching: a team that already sat out is only
+  // considered when everyone has, so byes cannot repeat while an alternative
+  // exists. The remaining field is even, which keeps every bracket even too.
+  const byeOrder = (left: PowerEntrant, right: PowerEntrant): number =>
+    Number(Boolean(left.hadBye)) - Number(Boolean(right.hadBye))
+    || powerPoints(left) - powerPoints(right)
+    || (Number(left.speakerPoints) || 0) - (Number(right.speakerPoints) || 0)
+    || left.id.localeCompare(right.id);
+  const preassignedBye = field.length % 2 === 1 ? [...field].sort(byeOrder)[0] : null;
+  const pairingField = preassignedBye ? field.filter(entrant => entrant.id !== preassignedBye.id) : field;
+  const bracketList = scoreBrackets(pairingField);
   const bracketOf = new Map<string, number>();
   bracketList.forEach((bracket, index) => bracket.entrants.forEach(id => bracketOf.set(id, index)));
 
   const allPairs: { first: PowerEntrant; second: PowerEntrant; bracket: number }[] = [];
   const unpaired: string[] = [];
-  let bye: string | null = null;
+  let bye: string | null = preassignedBye?.id ?? null;
   let optimal = true;
   let method: PowerPairingResult['method'] = 'exact';
   let totalCost = 0;
@@ -451,7 +478,11 @@ export function powerPair(entrants: PowerEntrant[], options: PowerPairingOptions
         if (isConflict(a, b)) return Infinity;
         return powerPairCost(a, b, config, hard).cost;
       };
-      return minWeightMaxMatching(size, cost, { exactLimit: config.exactLimit, maxSearchNodes: config.maxSearchNodes });
+      const result = minWeightMaxMatching(size, cost, { exactLimit: config.exactLimit, maxSearchNodes: config.maxSearchNodes });
+      // A maximum-cardinality matching can still leave vertices unmatched when
+      // conflicts make a perfect matching impossible. Report that as "no
+      // pairing" so the whole group floats instead of silently dropping teams.
+      return result && result.pairs.length === Math.floor(size / 2) ? result : null;
     };
 
     let matched = config.avoidRematches ? solve(true) : null;
@@ -530,7 +561,7 @@ export function powerPair(entrants: PowerEntrant[], options: PowerPairingOptions
   if (!optimal) warnings.push('Pairing is a strong local optimum, not a proven minimum (large bracket).');
   if (bye) {
     const byeEntrant = field.find(entrant => entrant.id === bye);
-    if (byeEntrant && powerPoints(byeEntrant) > Math.min(...field.map(powerPoints))) warnings.push('The bye did not go to the lowest-scoring entrant.');
+    if (byeEntrant?.hadBye) warnings.push('Every entrant has already had a bye; the bye repeated.');
   }
 
   return {

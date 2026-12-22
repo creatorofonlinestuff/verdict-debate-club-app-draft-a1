@@ -195,9 +195,11 @@ export function moveFlowCard(state: FlowBoardState, cardId: string, drop: FlowBo
 
 /** Drop before a target card, or at the end of the column when target is null. */
 export function applyFlowDrop(state: FlowBoardState, cardId: string, targetSegmentIndex: number, targetCardId: string | null, side?: FlowSide): FlowBoardState {
-  const column = cardsInColumn(state, targetSegmentIndex);
-  const index = targetCardId ? Math.max(0, column.findIndex(card => card.id === targetCardId)) : column.length;
-  return moveFlowCard(state, cardId, { segmentIndex: targetSegmentIndex, index: index === -1 ? column.length : index, side });
+  // The index is read after the dragged card leaves the column, otherwise a
+  // card dragged downward inside its own column lands one slot too far.
+  const column = cardsInColumn(state, targetSegmentIndex).filter(card => card.id !== cardId);
+  const targetIndex = targetCardId ? column.findIndex(card => card.id === targetCardId) : column.length;
+  return moveFlowCard(state, cardId, { segmentIndex: targetSegmentIndex, index: targetIndex === -1 ? column.length : targetIndex, side });
 }
 
 /** Keyboard equivalent of a drag: change column and/or row. */
