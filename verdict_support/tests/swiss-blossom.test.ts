@@ -165,6 +165,30 @@ test('score brackets merge an odd group into the next one', () => {
   assert.equal(merged[0].entrants.length, 8);
 });
 
+test('BTD mode prices scaled theta and low posterior overlap', () => {
+  const first: PowerEntrant = { id: 'a' };
+  const second: PowerEntrant = { id: 'b' };
+  const plain = powerPairCost(first, second, { skillWeight: 1 });
+  assert.equal(plain.terms.overlap, 0);
+  const btd = powerPairCost(first, second, {
+    skillWeight: 1,
+    sideWeight: 0,
+    btd: { strength: { a: 3, b: 1 }, overlap: { a: { b: 0.25 } } },
+    btdSkillScale: 10,
+    btdOverlapWeight: 40,
+  });
+  assert.equal(btd.terms.skill, 400);
+  assert.equal(btd.terms.overlap, 30);
+  assert.equal(btd.cost, 430);
+  const mirrored = powerPairCost(first, second, {
+    skillWeight: 1,
+    btd: { strength: { a: 3, b: 1 }, overlap: { b: { a: 1 } } },
+    btdSkillScale: 10,
+    btdOverlapWeight: 40,
+  });
+  assert.equal(mirrored.terms.overlap, 0, 'overlap reads in either direction');
+});
+
 test('the cost decomposes into the four documented terms', () => {
   const first: PowerEntrant = { id: 'a', mu: 30, propCount: 2, oppCount: 0, club: 'North', pastOpponents: ['b'] };
   const second: PowerEntrant = { id: 'b', mu: 25, propCount: 0, oppCount: 1, club: 'North' };

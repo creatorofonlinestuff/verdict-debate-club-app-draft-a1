@@ -1,10 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { VoiceTextarea } from '../ComfortTools';
 import {
   FLOW_CARD_KINDS, FLOW_STATUSES, createFlowCard, deliveryMetrics, detectFallacies, flowColumns, summarizeFlow,
-  type FlowCard, type FlowCardKind, type FlowCardStatus,
+  type FlowCard, type FlowCardKind, type FlowCardStatus, type FlowSide,
 } from '../lib/flow';
 import { DEBATE_FORMATS, getFormatConfig } from '../lib/timers';
+import {
+  addFlowCard, applyFlowDrop, decodeFlowDrag, encodeFlowDrag, FLOW_DRAG_MIME, hydrateFlowBoard,
+  linkFlowClash, nudgeFlowCard, removeFlowCard, suggestedClashParent, summarizeFlowBoard,
+  unlinkFlowClash, updateFlowCard, type FlowBoardCard,
+} from '../lib/flowing/flowBoard';
+import { LiveRoundPanel } from './LiveRoundPanel';
 import { ClashGraph } from './ClashGraph';
 import { StimuliDossier } from './StimuliDossier';
 import { ResilientStorage } from '../lib/resilientStorage';
@@ -24,12 +30,13 @@ const paceAdvice: Record<string, string> = {
 
 export function FlowLab({ learnerId, accessToken }: { learnerId: string; accessToken?: string }) {
   const [formatId, setFormatId] = useState('wsdc');
-  const [cards, setCards] = useState<FlowCard[]>([]);
+  const [cards, setCards] = useState<FlowBoardCard[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [composer, setComposer] = useState({ segmentIndex: 0, kind: 'argument' as FlowCardKind, claim: '', warrant: '', impact: '', source: '' });
   const [fallacyText, setFallacyText] = useState('');
   const [transcript, setTranscript] = useState('');
   const [duration, setDuration] = useState('120');
+  const [drag, setDrag] = useState<{ cardId: string; overColumn: number | null; overCard: string | null } | null>(null);
   const claimRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -48,11 +55,12 @@ export function FlowLab({ learnerId, accessToken }: { learnerId: string; accessT
       } catch { /* keep the empty fallback */ }
     }
     setFormatId(typeof parsed.formatId === 'string' && DEBATE_FORMATS[parsed.formatId] ? parsed.formatId : 'wsdc');
-    setCards(Array.isArray(parsed.cards)
+    const storedCards = Array.isArray(parsed.cards)
       ? parsed.cards.filter((entry): entry is FlowCard => Boolean(entry) && typeof entry === 'object'
         && typeof (entry as FlowCard).id === 'string' && typeof (entry as FlowCard).claim === 'string'
         && Number.isFinite((entry as FlowCard).segmentIndex)).slice(0, 200)
-      : []);
+      : [];
+    setCards(hydrateFlowBoard(storedCards).cards);
     setLoaded(true);
   }, [learnerId]);
 
@@ -64,6 +72,7 @@ export function FlowLab({ learnerId, accessToken }: { learnerId: string; accessT
   const format = getFormatConfig(formatId);
   const columns = useMemo(() => flowColumns(formatId), [formatId]);
   const summary = useMemo(() => summarizeFlow(cards), [cards]);
+  const boardSummary = useMemo(() => summarizeFlowBoard({ cards }), [cards]);
   const metrics = useMemo(() => deliveryMetrics(transcript, Number(duration) || 0), [transcript, duration]);
   const flags = useMemo(() => detectFallacies(fallacyText), [fallacyText]);
   const outline = useMemo(() => cards
@@ -79,12 +88,12 @@ export function FlowLab({ learnerId, accessToken }: { learnerId: string; accessT
     const column = columns[composer.segmentIndex] ?? columns[0];
     const parsed = createFlowCard({ ...composer, segmentIndex: composer.segmentIndex, side: column?.side ?? 'neutral' });
     if (!parsed) return;
-    setCards(current => [...current, parsed]);
+    setCards(current => addFlowCard({ cards: current }, parsed).cards);
     setComposer(current => ({ ...current, claim: '', warrant: '', impact: '', source: '' }));
   }
 
   function updateStatus(id: string, status: FlowCardStatus) {
-    setCards(current => current.map(card => card.id === id ? { ...card, status } : card));
+    setCards(current => updateFlowCard({ cards: current }, id, { status }).cards);
   }
 
   function forgeCard(argument: ForgedArgument) {
@@ -97,7 +106,48 @@ export function FlowLab({ learnerId, accessToken }: { learnerId: string; accessT
       impact: argument.impact,
       source: 'Forged from dossier excerpt',
     });
-    if (card) setCards(current => [...current, card]);
+    if (card) setCards(current => addFlowCard({ cards: current }, card).cards);
+  }
+
+  function startDrag(event: DragEvent<HTMLElement>, cardId: string) {
+    event.dataTransfer.setData(FLOW_DRAG_MIME, encodeFlowDrag(cardId));
+    event.dataTransfer.setData('text/plain', cardId);
+    event.dataTransfer.effectAllowed = 'move';
+    setDrag({ cardId, overColumn: null, overCard: null });
+  }
+
+  function dragOver(event: DragEvent<HTMLElement>, columnIndex: number, cardId: string | null) {
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = 'move';
+    setDrag(current => current ? { ...current, overColumn: columnIndex, overCard: cardId } : current);
+  }
+
+  function drop(event: DragEvent<HTMLElement>, columnIndex: number, side: FlowSide, targetCardId: string | null) {
+    event.preventDefault();
+    event.stopPropagation();
+    const raw = event.dataTransfer.getData(FLOW_DRAG_MIME) || event.dataTransfer.getData('text/plain');
+    const cardId = decodeFlowDrag(raw) ?? (raw || null);
+    if (cardId) setCards(current => applyFlowDrop({ cards: current }, cardId, columnIndex, targetCardId, side).cards);
+    setDrag(null);
+  }
+
+  function moveCard(card: FlowBoardCard, segmentDelta: number, rowDelta: number) {
+    const target = columns[Math.max(0, Math.min(columns.length - 1, card.segmentIndex + segmentDelta))];
+    setCards(current => nudgeFlowCard({ cards: current }, card.id, segmentDelta, rowDelta, target?.side).cards);
+  }
+
+  function toggleClash(card: FlowBoardCard) {
+    if (card.parentId) {
+      setCards(current => unlinkFlowClash({ cards: current }, card.id).cards);
+      return;
+    }
+    const suggested = suggestedClashParent({ cards }, card.id);
+    if (!suggested) return;
+    setCards(current => {
+      const result = linkFlowClash({ cards: current }, suggested.id, card.id);
+      return result.ok ? result.state.cards : current;
+    });
   }
 
   const dossierTopic = outline[outline.length - 1]?.claim ?? cards[cards.length - 1]?.claim ?? '';
@@ -119,6 +169,8 @@ export function FlowLab({ learnerId, accessToken }: { learnerId: string; accessT
       <span><b>{summary.total}</b> cards</span>
       <span><b>{summary.droppedPoints.length}</b> dropped</span>
       <span><b>{Math.round(summary.answerRate * 100)}%</b> answered</span>
+      <span><b>{boardSummary.linked}</b> linked</span>
+      <span><b>{boardSummary.threads}</b> clash threads</span>
       <span className={`flow-balance ${summary.clashBalance.leaning}`}>Clash: {summary.clashBalance.leaning}</span>
     </div>
 
@@ -127,23 +179,54 @@ export function FlowLab({ learnerId, accessToken }: { learnerId: string; accessT
     <div className="flow-board" role="region" aria-label="Flow board" tabIndex={0}>
       {columns.map(column => {
         const columnCards = cards.filter(card => card.segmentIndex === column.index);
-        return <section className={`flow-column ${column.side}`} key={column.index} aria-label={column.name}>
+        const columnActive = drag?.overColumn === column.index && drag.overCard === null;
+        return <section
+          className={`flow-column ${column.side} ${columnActive ? 'drop-active' : ''}`}
+          key={column.index}
+          aria-label={column.name}
+          onDragOver={event => dragOver(event, column.index, null)}
+          onDrop={event => drop(event, column.index, column.side, null)}
+        >
           <header><span>{String(column.index + 1).padStart(2, '0')}</span><div><b>{column.short}</b><small>{column.side}</small></div><i>{columnCards.length}</i></header>
           <p className="flow-column-name" title={column.description}>{column.name}</p>
           <div className="flow-column-cards">
-            {columnCards.map(card => <article className={`flow-card ${card.kind} status-${card.status}`} key={card.id}>
-              <div className="flow-card-top"><span>{card.kind}</span><span className="flow-status">{card.status}</span></div>
-              <b>{card.claim}</b>
-              {card.warrant && <p><em>W</em>{card.warrant}</p>}
-              {card.impact && <p><em>I</em>{card.impact}</p>}
-              {card.source && <small>{card.source}</small>}
-              <div className="flow-card-actions">
-                <select value={card.status} onChange={event => updateStatus(card.id, event.target.value as FlowCardStatus)} aria-label={`Status for ${card.claim.slice(0, 30)}`}>
-                  {FLOW_STATUSES.map(status => <option key={status.id} value={status.id}>{status.label}</option>)}
-                </select>
-                <button type="button" onClick={() => setCards(current => current.filter(entry => entry.id !== card.id))} aria-label={`Delete card ${card.claim.slice(0, 30)}`}>×</button>
-              </div>
-            </article>)}
+            {columnCards.map(card => {
+              const suggested = suggestedClashParent({ cards }, card.id);
+              const parent = card.parentId ? cards.find(entry => entry.id === card.parentId) : null;
+              return <article
+                className={`flow-card ${card.kind} status-${card.status} ${drag?.cardId === card.id ? 'dragging' : ''} ${drag?.overCard === card.id ? 'drop-before' : ''}`}
+                key={card.id}
+                draggable
+                onDragStart={event => startDrag(event, card.id)}
+                onDragEnd={() => setDrag(null)}
+                onDragOver={event => dragOver(event, column.index, card.id)}
+                onDrop={event => drop(event, column.index, column.side, card.id)}
+                title="Drag to another speech or position"
+              >
+                <div className="flow-card-top"><span>{card.kind}</span><span className="flow-status">{card.status}</span></div>
+                <b>{card.claim}</b>
+                {card.warrant && <p><em>W</em>{card.warrant}</p>}
+                {card.impact && <p><em>I</em>{card.impact}</p>}
+                {card.source && <small>{card.source}</small>}
+                {parent && <small className="flow-parent-chip">answers · {parent.claim.slice(0, 48)}</small>}
+                {card.threadId && <small className="flow-thread-chip">⛓ clash thread</small>}
+                <div className="flow-card-actions">
+                  <select value={card.status} onChange={event => updateStatus(card.id, event.target.value as FlowCardStatus)} aria-label={`Status for ${card.claim.slice(0, 30)}`}>
+                    {FLOW_STATUSES.map(status => <option key={status.id} value={status.id}>{status.label}</option>)}
+                  </select>
+                  <button type="button" onClick={() => setCards(current => removeFlowCard({ cards: current }, card.id).cards)} aria-label={`Delete card ${card.claim.slice(0, 30)}`}>×</button>
+                </div>
+                <div className="flow-card-tools">
+                  <div className="flow-move" role="group" aria-label={`Move ${card.claim.slice(0, 30)}`}>
+                    <button type="button" onClick={() => moveCard(card, -1, 0)} disabled={card.segmentIndex <= 0} aria-label="Move to previous speech">←</button>
+                    <button type="button" onClick={() => moveCard(card, 1, 0)} disabled={card.segmentIndex >= columns.length - 1} aria-label="Move to next speech">→</button>
+                    <button type="button" onClick={() => moveCard(card, 0, -1)} aria-label="Move up">↑</button>
+                    <button type="button" onClick={() => moveCard(card, 0, 1)} aria-label="Move down">↓</button>
+                  </div>
+                  <button type="button" className="quiet-link" onClick={() => toggleClash(card)} disabled={!card.parentId && !suggested}>{card.parentId ? 'Unlink clash' : 'Link clash'}</button>
+                </div>
+              </article>;
+            })}
             <button type="button" className="flow-add" onClick={() => startCard(column.index)}>＋ Add to this speech</button>
           </div>
         </section>;
@@ -152,6 +235,8 @@ export function FlowLab({ learnerId, accessToken }: { learnerId: string; accessT
       </div>
       <StimuliDossier topic={dossierTopic} accessToken={accessToken} onForge={forgeCard} />
     </div>
+
+    <LiveRoundPanel formatId={formatId} columns={columns} cards={cards} />
 
     {cards.length > 0 && <section className="surface clash-graph-surface"><ClashGraph cards={cards} /></section>}
 

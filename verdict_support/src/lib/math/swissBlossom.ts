@@ -4,6 +4,7 @@
 // legal pairing is an edge. The edge cost is the power-pairing objective
 //
 //   w1 |mu_u - mu_v|^2 + w2 rematch(u,v) + w3 sideImbalance(u,v) + w4 clubClash(u,v)
+//   + w5 (1 - posteriorOverlap(u,v))   [the overlap term applies in BTD mode]
 //
 // The field is first cut into Swiss score brackets (equal bracket points, with
 // an odd group merged into the next one - a standard float - so every bracket
@@ -39,6 +40,13 @@ export type PowerEntrant = {
   hadBye?: boolean;
 };
 
+export type BtdPower = {
+  /** Latent log-strength per entrant (from fitBradleyTerryDavidson). */
+  strength: Record<string, number>;
+  /** Pairwise posterior overlap in [0,1]; missing pairs default to 1. */
+  overlap?: Record<string, Record<string, number>>;
+};
+
 export type PowerPairingOptions = {
   /** w1: weight of the squared skill gap. */
   skillWeight?: number;
@@ -58,9 +66,15 @@ export type PowerPairingOptions = {
   avoidRematches?: boolean;
   /** Hard conflict edges (friends, teammates, same-club cliques). */
   conflicts?: [string, string][];
+  /** BTD power mode: theta replaces mu and low posterior overlap is priced. */
+  btd?: BtdPower;
+  /** Scale applied to BTD theta so it lives on the mu scale (default 10). */
+  btdSkillScale?: number;
+  /** w5: price of a low-overlap (uninformative) pairing (default 40). */
+  btdOverlapWeight?: number;
 };
 
-export type PairCostTerms = { skill: number; rematch: number; side: number; club: number };
+export type PairCostTerms = { skill: number; rematch: number; side: number; club: number; overlap: number };
 
 export type PowerPair = {
   prop: string;
@@ -96,7 +110,9 @@ export type PowerPairingResult = {
 
 export type MatchingResult = { pairs: [number, number][]; total: number; optimal: boolean; method: 'exact' | 'blossom-2opt' | 'greedy' };
 
-const DEFAULTS: Required<PowerPairingOptions> = {
+type ResolvedOptions = Omit<Required<PowerPairingOptions>, 'btd' | 'conflicts'> & { btd?: BtdPower; conflicts: [string, string][] };
+
+const DEFAULTS: ResolvedOptions = {
   skillWeight: 0.5,
   rematchWeight: 250,
   sideWeight: 8,
@@ -106,6 +122,8 @@ const DEFAULTS: Required<PowerPairingOptions> = {
   maxSearchNodes: 2_000_000,
   avoidRematches: true,
   conflicts: [],
+  btdSkillScale: 10,
+  btdOverlapWeight: 40,
 };
 
 export const POWER_PAIRING_DEFAULTS = DEFAULTS;
@@ -152,19 +170,29 @@ export function pairSideImbalance(first: PowerEntrant, second: PowerEntrant): nu
  */
 export function powerPairCost(first: PowerEntrant, second: PowerEntrant, options: PowerPairingOptions = {}, hardRematch = false): { cost: number; terms: PairCostTerms } {
   const config = { ...DEFAULTS, ...options };
-  if (!first || !second || first.id === second.id) {
-    return { cost: Infinity, terms: { skill: Infinity, rematch: Infinity, side: Infinity, club: Infinity } };
-  }
+  const impossible: PairCostTerms = { skill: Infinity, rematch: Infinity, side: Infinity, club: Infinity, overlap: Infinity };
+  if (!first || !second || first.id === second.id) return { cost: Infinity, terms: impossible };
   const repeat = metBefore(first, second) || metBefore(second, first);
-  if (repeat && hardRematch) return { cost: Infinity, terms: { skill: Infinity, rematch: Infinity, side: Infinity, club: Infinity } };
-  const gap = powerMu(first) - powerMu(second);
+  if (repeat && hardRematch) return { cost: Infinity, terms: impossible };
+  // BTD power mode: theta (scaled) replaces mu, and low posterior overlap is
+  // priced because a pairing between nearly-disjoint posteriors teaches the
+  // model little about either entrant.
+  const strength = (entrant: PowerEntrant): number => {
+    const theta = config.btd?.strength?.[entrant.id];
+    return Number.isFinite(theta) ? Number(theta) * config.btdSkillScale : powerMu(entrant);
+  };
+  const gap = strength(first) - strength(second);
+  const overlapValue = config.btd
+    ? config.btd.overlap?.[first.id]?.[second.id] ?? config.btd.overlap?.[second.id]?.[first.id] ?? 1
+    : 1;
   const terms: PairCostTerms = {
     skill: config.skillWeight * gap * gap,
     rematch: repeat ? config.rematchWeight : 0,
     side: config.sideWeight * pairSideImbalance(first, second),
     club: sameClub(first, second) ? config.clubWeight : 0,
+    overlap: config.btd ? config.btdOverlapWeight * (1 - Math.max(0, Math.min(1, overlapValue))) : 0,
   };
-  return { cost: round(terms.skill + terms.rematch + terms.side + terms.club, 6), terms };
+  return { cost: round(terms.skill + terms.rematch + terms.side + terms.club + terms.overlap, 6), terms };
 }
 
 /** Cost of sitting out: weakest first, never twice while an alternative exists. */
