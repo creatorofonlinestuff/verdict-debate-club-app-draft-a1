@@ -30,6 +30,7 @@ const authPort = (overrides: Record<string, unknown> = {}): AuthPort => ({
 test('Google OAuth targets the dedicated PKCE callback with offline consent', () => {
   assert.equal(oauthRedirectUrl('http://localhost:5173/'), 'http://localhost:5173/auth/callback');
   assert.equal(oauthRedirectUrl('https://verdict.example'), 'https://verdict.example/auth/callback');
+  assert.equal(oauthRedirectUrl('https://verdict-debate-lab.vercel.app'), 'https://verdict-debate-lab.vercel.app/auth/callback');
   assert.deepEqual(googleOAuthOptions('https://verdict.example/'), {
     redirectTo: 'https://verdict.example/auth/callback',
     queryParams: { access_type: 'offline', prompt: 'consent' },
@@ -177,6 +178,10 @@ test('callback provider errors are sanitised before they reach the UI', async ()
 
   const failed = await completeOAuthCallback(port, 'http://localhost:5173/auth/callback?code=abc');
   assert.equal(failed.error, null);
+
+  const hashError = await completeOAuthCallback(port, 'http://localhost:5173/auth/callback#error=access_denied&error_description=The%20user%20denied%20the%20request');
+  assert.ok(hashError.error);
+  assert.doesNotMatch(hashError.error ?? '', /access_denied|error_description/i);
 });
 
 test('a failed exchange without a session becomes calm copy', async () => {

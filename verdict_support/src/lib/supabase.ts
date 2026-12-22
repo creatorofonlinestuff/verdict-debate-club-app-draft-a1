@@ -41,6 +41,8 @@ export type Profile = {
   email?: string | null;
   firebase_uid?: string | null;
   auth_providers?: string[] | null;
+  /** Client-only: the canonical row is still syncing and this profile is a session fallback. */
+  provisional?: boolean;
 };
 export type Skill = { id: string; name: string; short_name: string; description: string; sort_order: number };
 export type Observation = {

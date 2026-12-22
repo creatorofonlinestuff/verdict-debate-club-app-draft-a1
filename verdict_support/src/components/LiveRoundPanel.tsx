@@ -13,6 +13,7 @@ import { applyRoomAction, createRoomTimerState, getFormatConfig, timerSnapshot }
 import { buildBallot, type Ballot } from '../lib/adjudicator/ballot';
 import type { FlowColumn } from '../lib/flow';
 import type { FlowBoardCard } from '../lib/flowing/flowBoard';
+import { Dialog, DialogTrigger, SheetContent } from './ui/dialog';
 
 const clock = (milliseconds: number, round: 'ceil' | 'floor' = 'floor'): string => {
   const total = Math.max(0, round === 'ceil' ? Math.ceil(milliseconds / 1000) : Math.floor(milliseconds / 1000));
@@ -291,9 +292,23 @@ export function LiveRoundPanel({ formatId, columns, cards }: { formatId: string;
           <b>{ballot.winner === 'tie' ? 'Draw' : ballot.winner === 'proposition' ? 'Proposition wins' : 'Opposition wins'}</b>
           <span>margin {ballot.decisionMargin.toFixed(2)} · {ballot.clash.propositionSurviving}P / {ballot.clash.oppositionSurviving}O surviving · {ballot.clash.dropped.length} dropped</span>
         </div>
-        <div className="live-score-grid">{ballot.speakerScores.map(score => <div key={score.segmentIndex}><b>{score.points}</b><span>{score.speaker}</span><small>{score.rubric.band}</small></div>)}</div>
-        <div className="live-rfd">{ballot.rfdParagraphs.map((paragraph, index) => <p key={index}>{paragraph}</p>)}</div>
-        {ballot.fallacyAlerts.length > 0 && <div className="live-chips warning">{ballot.fallacyAlerts.map(alert => <i key={`${alert.cardId}-${alert.flag.id}`}>{alert.flag.label} <b>{alert.segmentIndex + 1}</b></i>)}</div>}
+        <div className="live-ballot-summary">
+          <p>{ballot.rfdParagraphs[0]}</p>
+          <Dialog>
+            <DialogTrigger asChild>
+              <button type="button" className="button primary">Open ballot drawer</button>
+            </DialogTrigger>
+            <SheetContent
+              side="right"
+              title="Ballot & reason for decision"
+              description={`${ballot.motion} · ${ballot.winner === 'tie' ? 'Draw' : ballot.winner === 'proposition' ? 'Proposition' : 'Opposition'} on a ${ballot.decisionMargin.toFixed(2)} margin`}
+            >
+              <div className="live-score-grid">{ballot.speakerScores.map(score => <div key={score.segmentIndex}><b>{score.points}</b><span>{score.speaker}</span><small>{score.rubric.band}</small></div>)}</div>
+              <div className="live-rfd">{ballot.rfdParagraphs.map((paragraph, index) => <p key={index}>{paragraph}</p>)}</div>
+              {ballot.fallacyAlerts.length > 0 && <div className="live-chips warning">{ballot.fallacyAlerts.map(alert => <i key={`${alert.cardId}-${alert.flag.id}`}>{alert.flag.label} <b>{alert.segmentIndex + 1}</b></i>)}</div>}
+            </SheetContent>
+          </Dialog>
+        </div>
       </div>}
     </article>
     </div>

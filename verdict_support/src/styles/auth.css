@@ -691,3 +691,28 @@
   .oauth-buttons { grid-template-columns: 1fr; }
   .auth-card-head .secure-chip { display: none; }
 }
+
+/* OAuth redirect diagnostics: the exact URLs to compare in Supabase/Google. */
+.oauth-diagnostics {
+  margin-top: var(--vs-space-2);
+  padding: var(--vs-space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--vs-radius-sm);
+  background: var(--surface-raised);
+  font-size: var(--vs-text-2xs);
+}
+.oauth-diagnostics summary {
+  cursor: pointer;
+  color: var(--brand-strong);
+  font-weight: var(--vs-weight-bold);
+}
+.oauth-diagnostics dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--vs-space-1) var(--vs-space-2);
+  margin: var(--vs-space-2) 0;
+}
+.oauth-diagnostics dt { color: var(--muted); }
+.oauth-diagnostics dd { margin: 0; overflow-wrap: anywhere; }
+.oauth-diagnostics code { font-family: var(--vs-font-mono); font-size: var(--vs-text-2xs); }
+.oauth-diagnostics p { margin: 0; color: var(--muted); line-height: var(--vs-leading-snug); }

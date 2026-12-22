@@ -187,7 +187,7 @@ export function friendlyAuthError(error: unknown): string {
     text.includes('unsupported provider') ||
     text.includes('error sending confirmation') && text.includes('provider')
   ) {
-    return 'That sign-in method is not enabled for this project yet. Use email and password, a magic link, or the offline demo, or ask an administrator to finish provider setup (see FIREBASE_SUPABASE_AUTH.md).';
+    return 'That sign-in method is not enabled for this project yet. An administrator must enable it in Supabase → Authentication → Providers and allow this deployment in Auth → URL Configuration. Use email and password, a magic link, or the offline demo meanwhile (see FIREBASE_SUPABASE_AUTH.md).';
   }
   if (
     code.includes('validation_failed') ||

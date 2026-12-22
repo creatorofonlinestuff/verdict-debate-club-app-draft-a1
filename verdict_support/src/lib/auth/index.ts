@@ -19,6 +19,7 @@ import { firebaseConfigured, signInWithFirebaseSocial as signInWithFirebaseProvi
 import { authRedirectUrl, normalizeEmail, sanitizeDisplayName } from './policy';
 import { googleOAuthOptions, oauthRedirectUrl } from './oauth';
 import { MOBILE_CALLBACK_URL, nativePlatformHint } from './mobile';
+import { bootstrapProfile, type ProfileBootstrapResult } from './profile';
 
 export { firebaseConfigured };
 
@@ -182,20 +183,30 @@ async function rememberFirebaseUid(userId: string, firebaseUid: string): Promise
 }
 
 /**
- * Self-healing profile load: calls the `ensure_my_profile` RPC added by the
- * auth-hardening migration (creates the caller's profile row from their auth
- * record if the trigger missed it), then reads the profile. Falls back to a
- * plain select when the RPC is not deployed yet.
+ * Self-healing profile load: provisions through `ensure_my_profile` (the
+ * sanctioned RPC, since clients cannot insert profiles under RLS), reads the
+ * row with a hard timeout, and falls back to a provisional session profile.
+ * It never leaves a first-time user on an infinite loading screen.
  */
-export async function loadProfile(userId: string): Promise<Profile | null> {
+export async function loadProfile(
+  userId: string,
+  fallback?: { displayName?: string | null; role?: Profile['role']; timeoutMs?: number },
+): Promise<ProfileBootstrapResult> {
   const client = requireSupabase();
-  await client.rpc('ensure_my_profile').then(() => undefined, () => undefined);
-  const { data, error } = await client.from('profiles')
-    .select('id, display_name, role')
-    .eq('id', userId)
-    .maybeSingle();
-  if (error) throw error;
-  return data as Profile | null;
+  return bootstrapProfile({
+    userId,
+    provision: () => client.rpc('ensure_my_profile'),
+    load: async () => {
+      const { data, error } = await client.from('profiles')
+        .select('id, display_name, role')
+        .eq('id', userId)
+        .maybeSingle();
+      if (error) throw error;
+      return data as Profile | null;
+    },
+    fallback: { displayName: fallback?.displayName, role: fallback?.role },
+    timeoutMs: fallback?.timeoutMs,
+  });
 }
 
 export async function signOutEverywhere(): Promise<void> {

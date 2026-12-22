@@ -29,7 +29,7 @@ import {
   type ChamberRole, type ChamberTheme, type WipeOrigin,
 } from './lib/chamber-theme';
 import { readOAuthCallback, resolveOAuthRole, stripOAuthErrorParams } from './lib/auth/callback';
-import { completeOAuthCallback, isOAuthCallbackPath, startOAuthFlow } from './lib/auth/oauth';
+import { completeOAuthCallback, isOAuthCallbackPath, oauthRedirectUrl, startOAuthFlow } from './lib/auth/oauth';
 
 export type UploadedNote = {
   id: string;
@@ -203,6 +203,8 @@ export default function App() {
       })();
       return;
     }
+    // A hung provider must never leave the opening screen spinning forever.
+    const authTimeout = window.setTimeout(() => setAuthLoading(false), 10_000);
     supabase.auth.getSession().then(({ data }) => {
       setSession(data.session);
       if (data.session) { setPreviewRole(null); sessionStorage.removeItem('verdict-preview-role'); }
@@ -220,9 +222,12 @@ export default function App() {
       } catch { /* the local server is unreachable too */ }
       setSession(null);
       setAuthLoading(false);
-    });
+    }).finally(() => window.clearTimeout(authTimeout));
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, nextSession) => {
-      setSession(nextSession);
+      // TOKEN_REFRESHED and repeated SIGNED_IN events can fire with the same
+      // user; keep the previous object so React does not re-render the whole
+      // workspace or restart the profile effect for an identical session.
+      setSession(current => current?.user?.id === nextSession?.user?.id && current?.access_token === nextSession?.access_token ? current : nextSession);
       if (nextSession) { setPreviewRole(null); sessionStorage.removeItem('verdict-preview-role'); }
       if (event === 'PASSWORD_RECOVERY') setScreen('update-password');
     });
@@ -294,10 +299,21 @@ export default function App() {
     // loadProfile self-heals via the ensure_my_profile RPC (auth-hardening
     // migration) before reading, so a trigger-missed profile no longer
     // strands a signed-in user on the loading screen.
-    loadProfile(session.user.id)
-      .then(data => { if (alive) setProfile(data); })
+    const fallbackName = typeof session.user.user_metadata?.display_name === 'string'
+      ? session.user.user_metadata.display_name
+      : session.user.email?.split('@')[0] ?? '';
+    loadProfile(session.user.id, { displayName: fallbackName })
+      .then(result => {
+        if (!alive) return;
+        setProfile(result.profile);
+        if (result.degraded) {
+          setMessage({ type: 'info', text: 'You are signed in, but your profile is still syncing. You can keep working; cloud saves reconnect when it finishes.' });
+        }
+      })
       .catch(error => {
         if (!alive) return;
+        // loadProfile is total, so this is an unexpected transport failure.
+        setProfile({ id: session.user.id, display_name: fallbackName || 'Student', role: 'student', provisional: true });
         setMessage({ type: 'error', text: `Account profile could not be loaded: ${friendlyAuthError(error)}` });
       });
     return () => { alive = false; };
@@ -311,7 +327,7 @@ export default function App() {
     const pending = sessionStorage.getItem(OAUTH_ROLE_STORAGE_KEY);
     const hydration = resolveOAuthRole(pending, profile.role);
     sessionStorage.removeItem(OAUTH_ROLE_STORAGE_KEY);
-    if (hydration.mismatch) {
+    if (hydration.mismatch && !profile.provisional) {
       void supabase?.auth.signOut();
       setMessage({
         type: 'error',
@@ -538,17 +554,20 @@ export default function App() {
         setScreen('login');
       } else {
         const session = await signInWithEmail({ email, password });
-        const account = await loadProfile(session.user.id);
-        if (!account) {
-          await supabase.auth.signOut();
-          throw new Error('Your account profile is still being set up. Confirm your email (or use “Resend confirmation” below), then try signing in again.');
-        }
-        if (account.role !== roleMode) {
+        const fallbackName = typeof session.user.user_metadata?.display_name === 'string'
+          ? session.user.user_metadata.display_name
+          : session.user.email?.split('@')[0] ?? '';
+        const bootstrapped = await loadProfile(session.user.id, { displayName: fallbackName });
+        const account = bootstrapped.profile;
+        if (account.role !== roleMode && !account.provisional) {
           await supabase.auth.signOut();
           throw new Error(roleMode === 'student' ? 'This account belongs to a mentor or club organiser. Choose the matching sign-in space.' : 'This account is not set up for that sign-in space. Ask your club organiser for an invitation.');
         }
         setPassword('');
         setSession(session);
+        if (bootstrapped.degraded) {
+          setMessage({ type: 'info', text: 'Signed in. Your profile is still syncing, so a few cloud details may appear after a refresh.' });
+        }
       }
     } catch (error) {
       // Offer the resend path whenever confirmation is the blocker, and
@@ -1085,6 +1104,16 @@ function AuthPanel(props: AuthPanelProps) {
       </div>
       {firebaseEnabled && <p className="provider-note">Social sign-in runs through Firebase Auth and opens your workspace through Supabase - one account either way.</p>}
       {!oauthEnabled && !firebaseEnabled && <p className="provider-note"><b>Email and password works right now.</b> Google or Microsoft sign-in needs Supabase and Firebase keys in <code>.env</code>.</p>}
+      {oauthEnabled && <details className="oauth-diagnostics">
+        <summary>OAuth redirect check</summary>
+        <dl>
+          <dt>This deployment</dt><dd><code>{typeof window === 'undefined' ? 'unknown origin' : window.location.origin}</code></dd>
+          <dt>Supabase Site URL</dt><dd><code>{typeof window === 'undefined' ? 'unknown origin' : window.location.origin}</code></dd>
+          <dt>Supabase redirect URL</dt><dd><code>{typeof window === 'undefined' ? '/auth/callback' : oauthRedirectUrl(window.location.origin)}</code></dd>
+          <dt>Google console URI</dt><dd><code>{supabaseProjectUrl ? `${supabaseProjectUrl}/auth/v1/callback` : 'Supabase project URL is not set'}</code></dd>
+        </dl>
+        <p>Add the Supabase redirect URL above to Auth → URL Configuration. The Google console URI is Supabase's callback, not this app's.</p>
+      </details>}
     </>}
 
     {screen === 'login' && (guestEnabled || previewEnabled) && <div className="auth-quick-access">
