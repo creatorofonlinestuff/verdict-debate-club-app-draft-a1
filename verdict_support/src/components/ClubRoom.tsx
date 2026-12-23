@@ -613,6 +613,9 @@ export function ClubRoom() {
       transport.send({ schema: CLUB_SCHEMA, roomCode: current.roomCode, kind: 'operation', senderId: seat.id, operation, sentAtMs: Date.now() });
     } else {
       queueClubOperation(current.roomCode, operation);
+      // Keep it in the ACK-retained list too: the 5s retry loop resends it even
+      // when a silent partition never flips the transport status to offline.
+      addInflightOperation(current.roomCode, operation);
       void saveOfflineOperation(current.roomCode, operation);
     }
   }
