@@ -21,6 +21,10 @@ import {
   ballotsToHtml, ballotsToJson, ballotsToMarkdown, breakPacketToMarkdown, calibrationToMarkdown, copyToClipboard, downloadTextFile,
   feedbackPacketToMarkdown, leaderboardToCsv, leaderboardToMarkdown, type ExportableBallot, type LeaderboardRow,
 } from '../lib/exports';
+import {
+  ballotAuditCsv, buildSpeakerTab, roundResultsCsv, speakerTabCsv, standingsCsv, tabbycatCsvFiles, tabbycatJson,
+  type BallotAuditRow, type RoundResultRow, type SpeakerScoreRow, type TabbycatDataset,
+} from '../lib/tournamentExport';
 
 type Judge = { id: string; name: string; lockedTeams: string[] };
 type CommandState = { checkedIn: string[]; judges: Judge[]; roomJudges: Record<string, string>; speakerScale: 'wsdc' | 'bp' };
@@ -45,6 +49,17 @@ export function TournamentCommandCenter({ teams, standings, ballots }: {
   const [command, setCommand] = useState<CommandState>(loadCommand);
   const [judgeName, setJudgeName] = useState('');
   const [round, setRound] = useState(1);
+  const [exportNote, setExportNote] = useState('');
+
+  /** Build and download in one place so a schema error becomes a note, not a crash. */
+  function exportText(filename: string, build: () => string, mime = 'text/csv') {
+    try {
+      const ok = downloadTextFile(filename, build(), mime);
+      setExportNote(ok ? `Saved ${filename}` : 'Downloads are unavailable in this browser.');
+    } catch (error) {
+      setExportNote(error instanceof Error ? error.message : 'The export could not be built.');
+    }
+  }
 
   function commit(next: CommandState) {
     setCommand(next);
@@ -180,6 +195,36 @@ export function TournamentCommandCenter({ teams, standings, ballots }: {
     const standing = standings?.find(row => row.name === name);
     return { team: name, rating: rating.rating, deviation: rating.deviation, wins: standing?.wins ?? 0, losses: 0, draws: 0 };
   });
+
+  // ---- Standards exports (RFC-4180 CSV + Tabbycat import tables) ------------
+  const speakerScores: SpeakerScoreRow[] = ballots.flatMap(ballot =>
+    Object.entries(ballot.speakerPoints ?? {}).map(([speaker, points]) => ({ speaker, team: '', points, round, judge: ballot.judge ?? '' })));
+  const speakerTab = buildSpeakerTab(speakerScores);
+  const roundResultRows: RoundResultRow[] = pairing.pairings.flatMap((pair, index) => {
+    const sides = assignSides({ id: pair[0], power: 0 }, { id: pair[1], power: 0 });
+    const judge = command.judges.find(judge => judge.id === command.roomJudges[String(index + 1)])?.name ?? '';
+    return [
+      { round, room: index + 1, teamId: sides.proposition, team: sides.proposition, position: 'Government', judge, opponent: sides.opposition },
+      { round, room: index + 1, teamId: sides.opposition, team: sides.opposition, position: 'Opposition', judge, opponent: sides.proposition },
+    ];
+  });
+  const auditRows: BallotAuditRow[] = ballots.flatMap((ballot, ballotIndex) =>
+    (Array.isArray(ballot.ranks) ? ballot.ranks : []).map((team, index) => ({
+      round,
+      room: '',
+      judge: ballot.judge ?? `Judge ${ballotIndex + 1}`,
+      ballotId: `ballot-${ballotIndex + 1}`,
+      teamId: team,
+      team,
+      rank: index + 1,
+      speakerPoints: ballot.speakerPoints?.[team],
+    })));
+  const tabbycatDataset: TabbycatDataset = {
+    tournament: 'Verdict Debate Club',
+    teams: teams.map(team => ({ reference: team.name })),
+    adjudicators: command.judges.map(judge => ({ name: judge.name, team_conflicts: judge.lockedTeams })),
+    venues: pairing.pairings.map((_, index) => ({ name: `Room ${index + 1}` })),
+  };
 
   return <section className="surface tournament-command" aria-labelledby="tournamentCommandTitle">
     <div className="surface-heading"><div><p className="eyebrow">COMMAND CENTER</p><h2 id="tournamentCommandTitle">Run the tournament, not just the table.</h2><p>Check-ins, judge assignment with conflict locks, calibrated speaker scales, Glicko-2, TrueSkill and side-bias audits, sealed-motion integrity and printable ballots - saved in this browser.</p></div>
@@ -355,6 +400,25 @@ export function TournamentCommandCenter({ teams, standings, ballots }: {
             </div>
             <CalcPopover formula="break = rank by wins → points → rankSum → name · feedback = MFRM severity + infit/outfit" title="How the packets are built">The break packet ranks every team with the same tie-breaks as the tab and marks the break line and bubble team. The feedback packet reads the MFRM fit: severity shows leniency, infit/outfit above 1.5 flags an inconsistent judge, and each row carries a one-line coaching note.</CalcPopover>
           </div>
+
+          <section className="command-block">
+            <h3>Standards exports</h3>
+            <p className="command-empty">Spreadsheet CSVs are RFC-4180 with a UTF-8 BOM and OWASP formula-injection neutralisation. Tabbycat tables keep names byte-identical for its importer.</p>
+            <div className="command-print-actions">
+              <button type="button" className="button secondary" onClick={() => exportText('standings.csv', () => standingsCsv(standings ?? [], { bom: true }))}>Standings · CSV</button>
+              <button type="button" className="button secondary" onClick={() => exportText('speaker-tab.csv', () => speakerTabCsv(speakerTab, { bom: true }))}>Speaker tab · CSV</button>
+              <button type="button" className="button secondary" onClick={() => exportText(`round-${round}-results.csv`, () => roundResultsCsv(roundResultRows, { bom: true }))}>Round results · CSV</button>
+              <button type="button" className="button secondary" onClick={() => exportText(`round-${round}-ballot-audit.csv`, () => ballotAuditCsv(auditRows, { bom: true }))}>Ballot audit · CSV</button>
+            </div>
+            <div className="command-print-actions">
+              <button type="button" className="button secondary" onClick={() => exportText('tabbycat-import.json', () => tabbycatJson(tabbycatDataset), 'application/json')}>Tabbycat · JSON</button>
+              <button type="button" className="button secondary" onClick={() => exportText('tabbycat-teams.csv', () => tabbycatCsvFiles(tabbycatDataset).teams)}>Tabbycat · teams</button>
+              <button type="button" className="button secondary" onClick={() => exportText('tabbycat-speakers.csv', () => tabbycatCsvFiles(tabbycatDataset).speakers)}>Tabbycat · speakers</button>
+              <button type="button" className="button secondary" onClick={() => exportText('tabbycat-adjudicators.csv', () => tabbycatCsvFiles(tabbycatDataset).adjudicators)}>Tabbycat · adjudicators</button>
+              <button type="button" className="button secondary" onClick={() => exportText('tabbycat-venues.csv', () => tabbycatCsvFiles(tabbycatDataset).venues)}>Tabbycat · venues</button>
+            </div>
+            {exportNote && <p className="command-empty" role="status">{exportNote}</p>}
+          </section>
         </section>
       </TabsContent>
 
