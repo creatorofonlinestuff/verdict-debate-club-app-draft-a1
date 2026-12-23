@@ -64,6 +64,26 @@ function bodyOf(request: ApiRequest): Record<string, unknown> {
   return request.body && typeof request.body === 'object' ? request.body as Record<string, unknown> : {};
 }
 
+// The local server caps request bodies at 64 KB (server.mjs `body`); the
+// serverless entry gets an already-parsed body, so it has to measure it itself.
+const MAX_BODY_BYTES = 64 * 1024;
+
+/**
+ * UTF-8 size of an already-parsed request body, or null when it cannot be
+ * serialised (circular or nested past the stack limit) - callers reject that
+ * instead of letting JSON.stringify throw.
+ */
+function bodySize(request: ApiRequest): number | null {
+  const body = request.body;
+  if (body === undefined || body === null) return 0;
+  try {
+    const text = typeof body === 'string' ? body : JSON.stringify(body);
+    return Buffer.byteLength(text ?? '', 'utf8');
+  } catch {
+    return null;
+  }
+}
+
 const cleanText = (value: unknown, max: number): string => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : '';
 
 function mapBoard(row: Record<string, unknown>) {
@@ -158,17 +178,22 @@ async function guestStatus(response: ApiResponse, request: ApiRequest, env: Env)
   });
 }
 
+/** Constant-time check of the gated test secret; a short secret is never valid. */
+function testSecretValid(request: ApiRequest, env: Env): boolean {
+  const secret = envValue(env, 'VERDICT_TEST_AUTH_SECRET');
+  const supplied = headerValue(request, 'x-verdict-test-secret');
+  if (secret.length < 32 || supplied.length < 32) return false;
+  const digest = (value: string) => createHash('sha256').update(value).digest();
+  return timingSafeEqual(digest(secret), digest(supplied));
+}
+
 /**
  * Deterministic test identities for automated audits. The route is invisible
  * (404) unless VERDICT_TEST_AUTH_SECRET is set to at least 32 characters AND
  * the caller presents the same value. It never ships to the client bundle.
  */
 async function authTestSession(response: ApiResponse, request: ApiRequest, env: Env): Promise<void> {
-  const secret = envValue(env, 'VERDICT_TEST_AUTH_SECRET');
-  const supplied = headerValue(request, 'x-verdict-test-secret');
-  const digest = (value: string) => createHash('sha256').update(value).digest();
-  const valid = secret.length >= 32 && supplied.length >= 32 && timingSafeEqual(digest(secret), digest(supplied));
-  if (!valid) { errorJson(response, 404, 'Not found.', 'not_found'); return; }
+  if (!testSecretValid(request, env)) { errorJson(response, 404, 'Not found.', 'not_found'); return; }
   if (!limitRequest(`test-session:${clientIp(request)}`, 10, 60_000)) { errorJson(response, 429, 'Too many test-session requests.'); return; }
   const config = readCloudConfig(env);
   if (!config) { errorJson(response, 503, 'The database is not configured on this deployment yet.'); return; }
@@ -212,6 +237,30 @@ async function authTestSession(response: ApiResponse, request: ApiRequest, env: 
     user: { id: userId, email, displayName, role },
     test: true,
   });
+}
+
+/**
+ * Test-only teardown for ephemeral RLS fixtures. It is 404 without the secret,
+ * uses the service role, and only purges rounds owned by a @verdict.test
+ * identity, so it can never erase a real tournament.
+ */
+async function testCleanup(response: ApiResponse, request: ApiRequest, env: Env): Promise<void> {
+  if (!testSecretValid(request, env)) { errorJson(response, 404, 'Not found.', 'not_found'); return; }
+  if (!limitRequest(`test-cleanup:${clientIp(request)}`, 10, 60_000)) { errorJson(response, 429, 'Too many cleanup requests.'); return; }
+  const config = readCloudConfig(env);
+  if (!config) { errorJson(response, 503, 'The database is not configured on this deployment yet.'); return; }
+  const service = serviceClient(config);
+  if (!service) { errorJson(response, 503, 'Cleanup needs SUPABASE_SERVICE_ROLE_KEY on the server.'); return; }
+  const roundId = String(bodyOf(request).roundId ?? '');
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(roundId)) { errorJson(response, 400, 'A valid round id is required.'); return; }
+  const { data: round, error: readError } = await service.from('debate_rounds').select('id, created_by').eq('id', roundId).maybeSingle();
+  if (readError) { errorJson(response, 502, 'The round could not be read.'); return; }
+  if (!round) { json(response, 200, { removed: false, reason: 'not_found' }); return; }
+  const { data: owner, error: ownerError } = await service.auth.admin.getUserById(String(round.created_by ?? ''));
+  if (ownerError || !String(owner?.user?.email ?? '').endsWith('@verdict.test')) { errorJson(response, 403, 'Only test-owned rounds can be cleaned up.'); return; }
+  const { error: deleteError } = await service.from('debate_rounds').delete().eq('id', roundId);
+  if (deleteError) { errorJson(response, 502, `Cleanup failed: ${String(deleteError.message).slice(0, 240)}`); return; }
+  json(response, 200, { removed: true, roundId });
 }
 
 async function guestStart(response: ApiResponse, request: ApiRequest, env: Env): Promise<void> {
@@ -722,6 +771,9 @@ async function coach(response: ApiResponse, request: ApiRequest, env: Env): Prom
  * get the deterministic engine so a try-it round costs no model tokens.
  */
 async function debateCoach(response: ApiResponse, request: ApiRequest, env: Env): Promise<void> {
+  const size = bodySize(request);
+  if (size === null) { errorJson(response, 400, 'Enter valid form details and try again.'); return; }
+  if (size > MAX_BODY_BYTES) { errorJson(response, 413, 'Request is too large.'); return; }
   const prepared = prepareCoachTurn(bodyOf(request));
   if (!prepared.ok) { errorJson(response, 400, prepared.error); return; }
   // Safe, non-sensitive telemetry: mode, which engine answered, and how many
@@ -778,6 +830,7 @@ export async function handleRequest(request: ApiRequest, response: ApiResponse, 
     case 'guest-status': return guestStatus(response, request, env);
     case 'guest-start': return guestStart(response, request, env);
     case 'auth-test-session': return authTestSession(response, request, env);
+    case 'tests-cleanup': return testCleanup(response, request, env);
     case 'appeal': return appeal(response, request, env);
     case 'engines-fingerprint': return enginesFingerprint(response, request, env);
     case 'engines-ballot': return enginesBallot(response, request, env);

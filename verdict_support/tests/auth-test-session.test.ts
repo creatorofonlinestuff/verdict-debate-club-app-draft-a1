@@ -22,6 +22,12 @@ const call = async (request: Partial<ApiRequest>, env: Record<string, string | u
 
 const SECRET = 'local-test-auth-secret-that-is-long-enough-123';
 
+const cleanup = async (request: Partial<ApiRequest>, env: Record<string, string | undefined> = {}) => {
+  const { response, state } = fakeResponse();
+  await handleRequest({ method: 'POST', url: '/api/tests/cleanup', headers: {}, ...request }, response, env);
+  return state;
+};
+
 test('the test-session route is invisible without a configured secret', async () => {
   const unset = await call({ body: { role: 'chair' } }, {});
   assert.equal(unset.status, 404);
@@ -44,6 +50,21 @@ test('a valid secret still needs a cloud database and service role', async () =>
   const noService = await call({ headers: { 'x-verdict-test-secret': SECRET }, body: { role: 'prop1' } }, cloudEnv);
   assert.equal(noService.status, 503);
   assert.match((noService.body as { error: string }).error, /SUPABASE_SERVICE_ROLE_KEY/);
+});
+
+test('the cleanup route is gated by the same secret and needs the service role', async () => {
+  const roundId = '11111111-1111-4111-8111-111111111111';
+  const invisible = await cleanup({ body: { roundId } }, {});
+  assert.equal(invisible.status, 404);
+  const wrong = await cleanup({ headers: { 'x-verdict-test-secret': `${SECRET}-nope` }, body: { roundId } }, { VERDICT_TEST_AUTH_SECRET: SECRET });
+  assert.equal(wrong.status, 404);
+  const noCloud = await cleanup({ headers: { 'x-verdict-test-secret': SECRET }, body: { roundId } }, { VERDICT_TEST_AUTH_SECRET: SECRET });
+  assert.equal(noCloud.status, 503);
+  const cloudEnv = { VITE_SUPABASE_URL: 'https://example.supabase.co', VITE_SUPABASE_ANON_KEY: 'anon-key', VERDICT_TEST_AUTH_SECRET: SECRET };
+  const noService = await cleanup({ headers: { 'x-verdict-test-secret': SECRET }, body: { roundId } }, cloudEnv);
+  assert.equal(noService.status, 503);
+  assert.match((noService.body as { error: string }).error, /SUPABASE_SERVICE_ROLE_KEY/);
+  assert.doesNotMatch(JSON.stringify(noService.body), new RegExp(SECRET));
 });
 
 test('the route never echoes the secret and only answers POST', async () => {

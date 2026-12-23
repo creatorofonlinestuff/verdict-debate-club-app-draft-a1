@@ -27,3 +27,24 @@ The server integration test uses a temporary SQLite directory and removes it whe
 - AI, search, academy maps, assignment scheduling and production deployment are not implemented.
 
 Local integration success does not establish Supabase security or production readiness. Use synthetic data until a school-approved production service has completed its privacy and security review.
+
+## Live security suites (opt-in)
+
+The default `npm test` run stays hermetic. Three security layers opt in explicitly:
+
+- `tests/rls-audit.test.ts` - always runs. It statically guards the RLS policy
+  shape, the sealed-ballot trigger, the append-only ledger and the private
+  Realtime panel policies.
+- `tests/live-rls.test.ts` - real JWT-scoped Supabase queries. Set
+  `VERDICT_LIVE_URL`, `VERDICT_TEST_AUTH_SECRET`, `VITE_SUPABASE_URL` and
+  `VITE_SUPABASE_ANON_KEY`, then run `npx tsx --test tests/live-rls.test.ts`.
+  The same variables point at local Supabase (`http://127.0.0.1:54321`) when the
+  CLI/Docker stack is available, or at the deployed project. Fixtures are
+  removed in `finally` through the gated `/api/tests/cleanup` route.
+- `e2e/club-realtime-chaos.spec.ts` - four signed-in browser contexts, an
+  offline partition and a reconnection audit. Set `VERDICT_TEST_AUTH_SECRET`
+  and `VERDICT_CHAOS_E2E=1`, then run
+  `npx playwright test e2e/club-realtime-chaos.spec.ts --project=chromium`.
+
+Live tests need the deployed test-session route (it is 404 without the secret)
+and, for cleanup, a service-role deployment. They never print a secret or a key.
