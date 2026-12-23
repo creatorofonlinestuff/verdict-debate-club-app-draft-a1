@@ -228,12 +228,23 @@ async function authTestSession(response: ApiResponse, request: ApiRequest, env: 
   }
   const tokenHash = link?.properties?.hashed_token ?? '';
   if (linkError || !tokenHash || !userId) { errorJson(response, 502, 'The test identity could not be signed in.'); return; }
-  const { data: verified, error: verifyError } = await userClient(config, '').auth.verifyOtp({ type: 'magiclink', token_hash: tokenHash });
-  if (verifyError || !verified.session) { errorJson(response, 502, 'The test session could not be verified.'); return; }
+  const verified = await userClient(config, '').auth.verifyOtp({ type: 'magiclink', token_hash: tokenHash });
+  let session = verified.data.session;
+  if (verified.error || !session) {
+    // A just-created identity can lose the first OTP race to replica lag.
+    // Test-only path: mint a fresh link and verify once more.
+    const retry = await service.auth.admin.generateLink({ type: 'magiclink', email });
+    const retryHash = retry.data?.properties?.hashed_token ?? '';
+    if (retryHash) {
+      const retried = await userClient(config, '').auth.verifyOtp({ type: 'magiclink', token_hash: retryHash });
+      if (!retried.error) session = retried.data.session;
+    }
+  }
+  if (!session) { errorJson(response, 502, 'The test session could not be verified.'); return; }
   // Never overwrite an existing profile (a real account could share the id).
   await service.from('profiles').upsert({ id: userId, display_name: displayName, role: 'student' }, { onConflict: 'id', ignoreDuplicates: true });
   json(response, 200, {
-    session: verified.session,
+    session,
     user: { id: userId, email, displayName, role },
     test: true,
   });
