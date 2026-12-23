@@ -673,7 +673,18 @@ export type ClubTransport = {
 export type ClubTransportOptions = {
   panel?: boolean;
   onPanel?: (message: ClubPanelMessage) => void;
+  /**
+   * Database round that authorizes the private judge channel. Without it the
+   * panel fails closed: drafts stay local instead of riding a public topic.
+   */
+  roundId?: string;
+  /** Reports why the private panel channel is unavailable (never the payload). */
+  onPanelBlocked?: (reason: string) => void;
 };
+
+/** A Supabase private channel is only as private as its RLS-authorized topic. */
+const panelTopicFor = (roundId: string | undefined): string =>
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(roundId ?? '')) ? `club-panel:${roundId}` : '';
 
 /** Validate a private panel ballot before it can be stored or released. */
 export function sanitizePanelBallot(raw: unknown): ClubPanelBallot | null {
@@ -789,6 +800,13 @@ export function createLocalClubTransport(roomCode: string, onMessage: (message: 
   };
 }
 
+// Debug surface for the reconnection audit: it counts live Supabase channels,
+// never payloads. Exposed on window by ClubRoom in every environment.
+const activeRealtimeChannels = new Set<string>();
+export function realtimeChannelStats(): { active: number; topics: string[] } {
+  return { active: activeRealtimeChannels.size, topics: [...activeRealtimeChannels].sort() };
+}
+
 type RealtimeChannelLike = {
   on(type: string, filter: Record<string, unknown>, callback: (payload: unknown) => void): RealtimeChannelLike;
   subscribe(callback?: (status: string) => void): unknown;
@@ -812,9 +830,16 @@ export function createSupabaseClubTransport(client: RealtimeClientLike, roomCode
   const pending: ClubMessage[] = [];
   const panelPending: ClubPanelMessage[] = [];
   const channel = client.channel(`club-room:${code}`, { config: { broadcast: { self: false }, presence: { key: senderId } } });
-  const panelChannel = options.panel
-    ? client.channel(`club-room:${code}:panel`, { config: { broadcast: { self: false }, presence: { key: senderId } } })
+  // Judge drafts never travel on a public topic. A private channel is
+  // authorized by realtime.messages RLS against the round's judge seats; with
+  // no database round there is nothing to authorize against, so we fail closed.
+  const panelTopic = panelTopicFor(options.roundId);
+  const panelChannel = options.panel && panelTopic
+    ? client.channel(panelTopic, { config: { private: true, broadcast: { self: false }, presence: { key: senderId } } })
     : null;
+  activeRealtimeChannels.add(`club-room:${code}`);
+  if (panelChannel) activeRealtimeChannels.add(panelTopic);
+  if (options.panel && !panelChannel) options.onPanelBlocked?.('A private judge channel needs a database round id.');
   if (panelChannel) {
     panelChannel
       .on('broadcast', { event: 'club-panel' }, payload => {
@@ -823,7 +848,16 @@ export function createSupabaseClubTransport(client: RealtimeClientLike, roomCode
         if (message) options.onPanel?.(message);
       })
       .subscribe(nextStatus => {
-        if (nextStatus !== 'SUBSCRIBED') return;
+        if (nextStatus !== 'SUBSCRIBED') {
+          if (nextStatus === 'CHANNEL_ERROR' || nextStatus === 'TIMED_OUT' || nextStatus === 'CLOSED') {
+            // RLS rejected the subscription (or the socket died): drop queued
+            // drafts rather than retrying them forever in memory.
+            panelReady = false;
+            panelPending.length = 0;
+            options.onPanelBlocked?.('The private judge channel was rejected.');
+          }
+          return;
+        }
         panelReady = true;
         for (const message of panelPending.splice(0)) {
           void panelChannel.send({ type: 'broadcast', event: 'club-panel', payload: { ...message, roomCode: code } }).catch(() => {});
@@ -858,11 +892,13 @@ export function createSupabaseClubTransport(client: RealtimeClientLike, roomCode
       wire(message);
     },
     sendPanel(message) {
-      if (!panelChannel) return;
-      if (!panelReady) { panelPending.push(message); return; }
+      if (!panelChannel) { options.onPanelBlocked?.('No private judge channel is available.'); return; }
+      if (!panelReady) { if (panelPending.length < 50) panelPending.push(message); return; }
       void panelChannel.send({ type: 'broadcast', event: 'club-panel', payload: { ...message, roomCode: code } }).catch(() => {});
     },
     close() {
+      activeRealtimeChannels.delete(`club-room:${code}`);
+      if (panelChannel) activeRealtimeChannels.delete(panelTopic);
       void channel.unsubscribe();
       if (panelChannel) void panelChannel.unsubscribe();
     },

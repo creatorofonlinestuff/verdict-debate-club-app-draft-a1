@@ -4,7 +4,7 @@ import {
   CLUB_SCHEMA, applyClubOperation, clubTimerSnapshot, consumeRateLimit, createClubRound, createLocalClubTransport,
   createRoomCode, createSeat, createSupabaseClubTransport, drainClubEvents, drainClubOperations, isRoomExpired,
   loadClubRound, normalizeRoomCode, parsePanelMessage, pruneExpiredRooms, queueClubEvent, queueClubOperation,
-  reconnectDelay, redactClubStateFor, reduceClubEvent, roomCapacity, sanitizeClubState, saveClubRound, timerElapsed,
+  realtimeChannelStats, reconnectDelay, redactClubStateFor, reduceClubEvent, roomCapacity, sanitizeClubState, saveClubRound, timerElapsed,
   type ClubEvent, type ClubMessage, type ClubOperation, type ClubPanelBallot, type ClubRoundState,
 } from '../src/lib/liveClub.ts';
 import { ResilientStorage, type StorageLike } from '../src/lib/resilientStorage.ts';
@@ -268,10 +268,13 @@ test('queuing the same operation twice drains it exactly once', async () => {
   assert.deepEqual(sent, ['ABC234:op-dedupe']);
 });
 
-test('panel ballots travel on the judge-only channel, never the room feed', () => {
+test('panel ballots travel on the private judge channel, never the room feed', () => {
+  const roundId = '11111111-1111-4111-8111-111111111111';
   const sent: { channel: string; payload: unknown }[] = [];
   const handlers: Record<string, ((payload: unknown) => void)[]> = {};
-  const makeChannel = (name: string) => {
+  const created: { name: string; private: boolean }[] = [];
+  const makeChannel = (name: string, options?: Record<string, unknown>) => {
+    created.push({ name, private: (options as { config?: { private?: boolean } } | undefined)?.config?.private === true });
     const channel = {
       on(_type: string, filter: Record<string, unknown>, callback: (payload: unknown) => void) { (handlers[`${name}:${String(filter.event)}`] ??= []).push(callback); return channel; },
       subscribe(callback?: (status: string) => void) { callback?.('SUBSCRIBED'); return channel; },
@@ -283,16 +286,62 @@ test('panel ballots travel on the judge-only channel, never the room feed', () =
     return channel;
   };
   const received: ClubPanelBallot[] = [];
-  const transport = createSupabaseClubTransport({ channel: makeChannel }, 'PANEL2', () => {}, () => {}, 'seat-chair', { panel: true, onPanel: message => received.push(message.ballot) });
+  const transport = createSupabaseClubTransport({ channel: makeChannel }, 'PANEL2', () => {}, () => {}, 'seat-chair', { panel: true, roundId, onPanel: message => received.push(message.ballot) });
   const ballot: ClubPanelBallot = { id: 'p-1', judgeSeatId: 'seat-wing', judgeLabel: 'Wing', winner: 'opposition', margin: 1, rfd: 'Private', speakerScores: [], updatedAtMs: 1, status: 'submitted', submittedBy: 'seat-wing' };
   transport.sendPanel?.({ kind: 'panel-ballot', roomCode: 'PANEL2', senderId: 'seat-wing', ballot, sentAtMs: 1 });
   assert.equal(sent.length, 1);
-  assert.equal(sent[0].channel, 'club-room:PANEL2:panel');
+  assert.equal(sent[0].channel, `club-panel:${roundId}`);
+  assert.equal(created.find(entry => entry.name === `club-panel:${roundId}`)?.private, true, 'the judge channel is a private Realtime channel');
   assert.equal(sent.some(entry => entry.channel === 'club-room:PANEL2'), false, 'the room feed carries no ballot');
-  handlers['club-room:PANEL2:panel:club-panel']?.[0]?.({ payload: { kind: 'panel-ballot', roomCode: 'PANEL2', senderId: 'seat-wing', ballot, sentAtMs: 2 } });
+  handlers[`club-panel:${roundId}:club-panel`]?.[0]?.({ payload: { kind: 'panel-ballot', roomCode: 'PANEL2', senderId: 'seat-wing', ballot, sentAtMs: 2 } });
   assert.equal(received.length, 1);
   assert.equal(received[0].rfd, 'Private');
   transport.close();
+});
+
+test('a panel without a database round fails closed instead of using a public topic', () => {
+  const created: string[] = [];
+  const blocked: string[] = [];
+  const makeChannel = (name: string) => {
+    void name;
+    const channel = {
+      on() { return channel; },
+      subscribe() { return channel; },
+      send() { return Promise.resolve(); },
+      unsubscribe() { return Promise.resolve(); },
+      presenceState() { return {}; },
+      track() { return Promise.resolve(); },
+    };
+    return channel;
+  };
+  const transport = createSupabaseClubTransport({ channel: name => { created.push(name); return makeChannel(name); } }, 'PANEL3', () => {}, () => {}, 'seat-chair', { panel: true, onPanelBlocked: reason => blocked.push(reason) });
+  const ballot: ClubPanelBallot = { id: 'p-2', judgeSeatId: 'seat-wing', judgeLabel: 'Wing', winner: 'tie', margin: 0, rfd: 'Private', speakerScores: [], updatedAtMs: 1, status: 'draft', submittedBy: 'seat-wing' };
+  transport.sendPanel?.({ kind: 'panel-ballot', roomCode: 'PANEL3', senderId: 'seat-wing', ballot, sentAtMs: 1 });
+  assert.equal(created.some(name => name.includes('panel')), false, 'no panel channel is opened without an authorizable topic');
+  assert.ok(blocked.length >= 1);
+  assert.match(blocked[0], /private judge channel|No private judge channel/i);
+  transport.close();
+});
+
+test('closing a transport removes every channel it registered', () => {
+  const roundId = '22222222-2222-4222-8222-222222222222';
+  const makeChannel = () => {
+    const channel = {
+      on() { return channel; },
+      subscribe() { return channel; },
+      send() { return Promise.resolve(); },
+      unsubscribe() { return Promise.resolve(); },
+      presenceState() { return {}; },
+      track() { return Promise.resolve(); },
+    };
+    return channel;
+  };
+  const before = realtimeChannelStats().active;
+  const transport = createSupabaseClubTransport({ channel: makeChannel }, 'LEAK01', () => {}, () => {}, 'seat-chair', { panel: true, roundId });
+  assert.equal(realtimeChannelStats().active, before + 2);
+  assert.ok(realtimeChannelStats().topics.includes(`club-panel:${roundId}`));
+  transport.close();
+  assert.equal(realtimeChannelStats().active, before);
 });
 
 test('room state persists and queued events drain when the transport returns', async () => {

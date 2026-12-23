@@ -11,6 +11,8 @@ import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const sql = readFileSync(path.resolve(here, '../supabase/migrations/202612220001_debate_live_suite.sql'), 'utf8');
 const security = readFileSync(path.resolve(here, '../supabase/migrations/202612230002_club_security_and_ballot_sealing.sql'), 'utf8');
+const hardening = readFileSync(path.resolve(here, '../supabase/migrations/202612230003_ledger_and_teardown_hardening.sql'), 'utf8');
+const realtimeAuth = readFileSync(path.resolve(here, '../supabase/migrations/202612230004_realtime_panel_authorization.sql'), 'utf8');
 
 test('access helpers are security definer with a pinned search path', () => {
   for (const name of ['is_club_member', 'is_club_admin', 'can_view_round', 'can_manage_round', 'is_round_judge', 'is_round_speaker', 'can_contribute_round']) {
@@ -124,4 +126,35 @@ test('the audit ledger is append-only and manager-readable', () => {
   assert.match(security, /create policy "Managers read debate audit"[\s\S]{0,200}public\.can_manage_round\(round_id\) or public\.is_round_chair\(round_id\)/);
   assert.doesNotMatch(security, /create policy [^\n]* on public\.debate_audit_events[\s\S]{0,80}for (update|delete)/);
   assert.match(security, /grant select, insert on public\.debate_audit_events to authenticated/);
+});
+
+test('only service-role teardown may delete evidence, and the ledger stays append-only', () => {
+  assert.match(hardening, /create or replace function public\.is_service_role\(\)/);
+  assert.match(hardening, /current_setting\('role', true\), ''\) = 'service_role'/);
+  assert.match(hardening, /current_setting\('request\.jwt\.claim\.role', true\)/);
+  assert.match(hardening, /if tg_op = 'DELETE' then[\s\S]{0,120}if public\.is_service_role\(\) then[\s\S]{0,80}return old;/);
+  assert.match(hardening, /raise exception 'Club ballots are immutable\.'/);
+  // A cascade during sandbox teardown must not be blocked, but a chair's
+  // delete must still be rejected by the same trigger.
+  assert.match(hardening, /create trigger debate_audit_immutable[\s\S]{0,140}protect_debate_audit/);
+  assert.match(hardening, /if tg_op = 'UPDATE' then\s+raise exception 'The debate audit ledger is append-only\.'/);
+  assert.match(hardening, /round_participants_single_chair/);
+  assert.match(hardening, /This round already has a chair\./);
+  assert.match(hardening, /round_participants_seat_role_check/);
+});
+
+test('the judge panel channel is private and authorized by round seats', () => {
+  // The topic parser must never raise on a hostile string before RLS runs.
+  assert.match(realtimeAuth, /create or replace function public\.club_panel_round\(topic text\)/);
+  assert.match(realtimeAuth, /\^club-panel:\[0-9a-fA-F-\]\{36\}\$/);
+  assert.match(realtimeAuth, /exception when others then\s+return null;/);
+  // Policies are scoped to authenticated Realtime broadcast frames only.
+  assert.match(realtimeAuth, /to_regclass\('realtime\.messages'\)/);
+  assert.match(realtimeAuth, /create policy "Club panel judges receive"[\s\S]{0,400}for select[\s\S]{0,400}to authenticated/);
+  assert.match(realtimeAuth, /create policy "Club panel judges send"[\s\S]{0,400}for insert[\s\S]{0,400}to authenticated/);
+  assert.match(realtimeAuth, /realtime\.messages\.extension = 'broadcast'/);
+  assert.match(realtimeAuth, /public\.is_round_judge\(public\.club_panel_round\(realtime\.topic\(\)\)\)/);
+  assert.match(realtimeAuth, /public\.is_round_chair\(public\.club_panel_round\(realtime\.topic\(\)\)\)/);
+  // No anonymous policy: a rogue client with only the room code gets nothing.
+  assert.doesNotMatch(realtimeAuth, /to anon/);
 });

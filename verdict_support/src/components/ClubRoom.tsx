@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { buildBallot, type Ballot } from '../lib/adjudicator/ballot';
 import type { FlowCard } from '../lib/flow';
 import {
   CLUB_ROLES, CLUB_SCHEMA, applyClubOperation, clubTimerSnapshot, consumeRateLimit, createClubRound,
   createLocalClubTransport, createRoomCode, createSeat, createSupabaseClubTransport, drainClubOperations,
-  loadClubRound, normalizeRoomCode, pruneExpiredRooms, queueClubOperation, reduceClubEvent, saveClubRound,
+  loadClubRound, normalizeRoomCode, pruneExpiredRooms, queueClubOperation, realtimeChannelStats, reduceClubEvent, saveClubRound,
   type ClubEvent, type ClubFlowNode, type ClubFormatId, type ClubMessage, type ClubOperation,
   type ClubPanelBallot, type ClubPanelMessage, type ClubRole, type ClubRoundState, type ClubSeat, type ClubTransport,
   type ClubTransportStatus,
@@ -13,6 +13,10 @@ import {
 import { RfdDrawer } from './RfdDrawer';
 import { ClubTabulation } from './ClubTabulation';
 import { Badge } from './ui';
+
+// Analytics and its stylesheet live in an async chunk so the room's initial
+// CSS/JS budget is untouched.
+const PostRoundAnalytics = lazy(() => import('./PostRoundAnalytics').then(module => ({ default: module.PostRoundAnalytics })));
 
 const FORMATS: { id: ClubFormatId; label: string }[] = [
   { id: 'bp', label: 'British Parliamentary' },
@@ -69,9 +73,17 @@ export function ClubRoom() {
   const [composer, setComposer] = useState({ claim: '', warrant: '', impact: '', side: 'proposition' as ClubFlowNode['side'], kind: 'argument' as ClubFlowNode['kind'] });
   const [ballot, setBallot] = useState<Ballot | null>(null);
   const [panelDrafts, setPanelDrafts] = useState<Record<string, ClubPanelBallot>>({});
+  const [panelBlocked, setPanelBlocked] = useState('');
   const roundRef = useRef(round);
   const transportRef = useRef<ClubTransport | null>(null);
   const opRef = useRef({ seq: 0, lamport: 1 });
+
+  // Local-only diagnostics for the reconnection audit (channel counts, no payloads).
+  useEffect(() => {
+    const target = window as Window & { __verdictRealtimeStats?: typeof realtimeChannelStats };
+    target.__verdictRealtimeStats = realtimeChannelStats;
+    return () => { delete target.__verdictRealtimeStats; };
+  }, []);
 
   const mySeat = round?.participants.find(entry => entry.id === seat.id) ?? null;
   const isPanel = mySeat?.role === 'chair' || mySeat?.role === 'wing';
@@ -137,7 +149,7 @@ export function ClubRoom() {
       if (count !== undefined) setPresence(Math.max(1, count));
     };
     const transport = supabase && session
-      ? createSupabaseClubTransport(supabase as unknown as Parameters<typeof createSupabaseClubTransport>[0], roomCode, handle, onStatus, seat.id, { panel: isPanel, onPanel: receivePanelBallot })
+      ? createSupabaseClubTransport(supabase as unknown as Parameters<typeof createSupabaseClubTransport>[0], roomCode, handle, onStatus, seat.id, { panel: isPanel, onPanel: receivePanelBallot, onPanelBlocked: setPanelBlocked })
       : createLocalClubTransport(roomCode, handle, { panel: isPanel, onPanel: receivePanelBallot });
     transportRef.current = transport;
     setStatus(transport.status());
@@ -454,6 +466,7 @@ export function ClubRoom() {
               {!isPanel && <p className="club-note">Ballots are sealed until the chair releases them. Wing drafts never reach this room feed.</p>}
               {isPanel && <div className="club-panel-drafts">
                 <p className="eyebrow">PANEL ONLY · NOT VISIBLE TO DEBATERS</p>
+                {panelBlocked && <p className="club-note" role="status">Panel sync is limited: {panelBlocked} Drafts stay on this device.</p>}
                 {Object.values(panelDrafts).length ? Object.values(panelDrafts).map(draft => <article key={draft.id}>
                   <b>{draft.judgeLabel}</b><span>{draft.winner} · {draft.margin.toFixed(2)}</span>
                   <p>{draft.rfd.slice(0, 160)}…</p>
@@ -467,6 +480,22 @@ export function ClubRoom() {
                 <RfdDrawer ballot={ballot} />
               </div>}
               {round.ballots.length > 0 && <ul className="club-ballot-list">{round.ballots.map(entry => <li key={entry.id}><b>{entry.judgeLabel}</b><span>{entry.winner} · {entry.margin.toFixed(2)}</span><p>{entry.rfd.slice(0, 160)}…</p></li>)}</ul>}
+              {round.flow.length > 0 && <Suspense fallback={<p className="club-note">Loading post-round analytics…</p>}>
+                <PostRoundAnalytics
+                  cards={round.flow.map(node => ({ id: node.id, segmentIndex: node.segmentIndex, side: node.side, status: node.status }))}
+                  panelBallots={round.ballots.map(entry => {
+                    const points: Record<string, number> = {};
+                    const ranks: Record<string, number> = {};
+                    const ordered = [...entry.speakerScores].sort((a, b) => b.points - a.points);
+                    ordered.forEach((score, index) => {
+                      const key = `Speech ${score.segmentIndex + 1}`;
+                      points[key] = score.points;
+                      ranks[key] = ranks[key] ?? index + 1;
+                    });
+                    return { judgeLabel: entry.judgeLabel, role: entry.authorRole === 'chair' ? 'chair' as const : 'wing' as const, ranks, points, released: entry.released !== false };
+                  })}
+                />
+              </Suspense>}
             </article>
           </div>
 
