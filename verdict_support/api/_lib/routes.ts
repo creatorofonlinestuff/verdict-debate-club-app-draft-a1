@@ -17,6 +17,7 @@ import { askAi, configuredAiProviders, extractJsonObject } from './ai.js';
 import { finishCoachTurn, prepareCoachTurn } from '../../shared/debate-coach.mjs';
 import { resolveFlowRefinement } from '../../shared/flow-refine.mjs';
 import type { SharedDebateFlowEdge, SharedDebateFlowNode } from '../../shared/flow-refine.mjs';
+import { computeBackendDiagnostics } from '../../shared/debate-models-50.mjs';
 
 // Serverless equivalent of the local server's core routes. Every handler
 // validates the cheap things first (method, token shape, payload) before doing
@@ -27,6 +28,7 @@ const VOICE = 'This API route is not available in this deployment yet. Run the l
 const MIGRATED_ROUTES = [
   '/api/health', '/api/boards', '/api/admin/*', '/api/guest/*', '/api/auth/test-session', '/api/appeal', '/api/engines/*',
   '/api/coach', '/api/debate-coach', '/api/motion/generate', '/api/tests/draft', '/api/debate/grade', '/api/flow/refine',
+  '/api/diagnostics/models',
 ];
 
 // Warm-instance cache: SHA-256(normalisedArgument + rubricHash) -> grade. A
@@ -902,6 +904,11 @@ async function flowRefine(response: ApiResponse, request: ApiRequest, env: Env):
   json(response, 200, result, { 'cache-control': 'no-store' });
 }
 
+/** Unified 50-model diagnostics snapshot (pure, no AI or database work). */
+function diagnosticsModels(response: ApiResponse): void {
+  json(response, 200, computeBackendDiagnostics({}, Date.now()), { 'cache-control': 'no-store' });
+}
+
 /** Entry point used by the Vercel catch-all function. */
 export async function handleRequest(request: ApiRequest, response: ApiResponse, env: Env = process.env as Env): Promise<void> {
   const match = matchRoute(request.method ?? 'GET', request.url ?? '/');
@@ -911,6 +918,7 @@ export async function handleRequest(request: ApiRequest, response: ApiResponse, 
   }
   switch (match.name) {
     case 'health': return health(response, request, env);
+    case 'diagnostics-models': return diagnosticsModels(response);
     case 'boards': return boardsList(response, request, env);
     case 'board': return boardDetail(response, request, env, match.params.id);
     case 'admin-me': return adminMe(response, request, env);

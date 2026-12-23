@@ -67,6 +67,7 @@ export type RouteMatch = { name: string; params: Record<string, string> };
 
 const ROUTES: { name: string; method: string; pattern: RegExp; params: string[] }[] = [
   { name: 'health', method: 'GET', pattern: /^\/api\/health$/, params: [] },
+  { name: 'diagnostics-models', method: 'GET', pattern: /^\/api\/diagnostics\/models$/, params: [] },
   { name: 'boards', method: 'GET', pattern: /^\/api\/boards$/, params: [] },
   { name: 'board', method: 'GET', pattern: /^\/api\/boards\/([0-9a-zA-Z-]+)$/, params: ['id'] },
   { name: 'admin-me', method: 'GET', pattern: /^\/api\/admin\/me$/, params: [] },

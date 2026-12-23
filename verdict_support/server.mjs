@@ -16,6 +16,7 @@ import { SUB_ADMIN_PERMISSIONS, adminLevelFor, canManageTarget, hasPermission, n
 import { DEFAULT_INTEGRITY_MODE, INTEGRITY_EVENTS, INTEGRITY_MODES, applyIntegrityEvent, integritySnapshot, parseIntegrityState, setIntegrityMode, unlockIntegrityState } from './shared/round-integrity.js';
 import { gradingFrames, rubricHashFor } from './shared/grading-frames.mjs';
 import { finishCoachTurn, prepareCoachTurn } from './shared/debate-coach.mjs';
+import { computeBackendDiagnostics } from './shared/debate-models-50.mjs';
 
 // server.mjs is the local development server (SQLite + Vite middleware). On
 // Vercel the API runs from /api (serverless/routes.ts) against Supabase, so
@@ -1807,6 +1808,9 @@ async function handleApi(request, response) {
         'cache-control': timeOnly ? 'no-store' : 'public, max-age=0, s-maxage=30, stale-while-revalidate=120',
         'x-server-time': String(now),
       });
+    }
+    if (method === 'GET' && path === '/api/diagnostics/models') {
+      return json(response, 200, computeBackendDiagnostics({}, Date.now()), { 'cache-control': 'no-store' });
     }
     if (method === 'GET' && path === '/api/coach/status') return json(response, 200, { available: configuredProviders().length > 0, offline: configuredProviders().length === 0, providers: configuredProviders().map(provider => provider.name) }, { 'cache-control': 'public, max-age=0, s-maxage=60, stale-while-revalidate=300' });
     if (method === 'POST' && path === '/api/coach/offline') {

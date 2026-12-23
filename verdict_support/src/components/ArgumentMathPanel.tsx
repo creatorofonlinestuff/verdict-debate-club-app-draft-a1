@@ -2,8 +2,8 @@
 // consensus, evidence authority and Bayesian ratings, all computed live from
 // the room's argument graph and standings. Pure solvers live in src/lib/math.
 
-import { useMemo, useState } from 'react';
-import { Activity, Network, Scale, ShieldCheck, Users } from 'lucide-react';
+import { lazy, Suspense, useMemo, useState } from 'react';
+import { Activity, Layers, Network, Scale, ShieldCheck, Users } from 'lucide-react';
 import type { ArenaResult, ArenaStanding, ArenaTeam } from '../lib/arena';
 import type { ArgumentationFramework } from '../lib/dung';
 import {
@@ -37,6 +37,9 @@ type Props = {
 
 const clampScore = (value: number): number => Math.max(0, Math.min(5, Math.round(value * 100) / 100));
 const short = (value: string, max = 36): string => value.length > max ? `${value.slice(0, max - 1)}…` : value;
+
+// The 50-model lab is a separate chunk: it only downloads when its tab opens.
+const MathStrategyLab = lazy(() => import('./MathStrategyLab'));
 
 /** Attacks become citations: a rebuttal cites the argument it answers. */
 function evidenceGraphFromFramework(framework: ArgumentationFramework): EvidenceGraphInput {
@@ -193,6 +196,7 @@ export function ArgumentMathPanel({ framework, standings, teams, results }: Prop
         <TabsTrigger value="evidence"><Activity size={12} />Evidence authority</TabsTrigger>
         <TabsTrigger value="ratings"><Scale size={12} />Ratings</TabsTrigger>
         <TabsTrigger value="fairness"><ShieldCheck size={12} />Fairness</TabsTrigger>
+        <TabsTrigger value="models"><Layers size={12} />50-model lab</TabsTrigger>
       </TabsList>
 
       <TabsContent value="semantics">
@@ -409,6 +413,12 @@ export function ArgumentMathPanel({ framework, standings, teams, results }: Prop
             </CardContent>
           </Card>
         </div>
+      </TabsContent>
+
+      <TabsContent value="models">
+        <Suspense fallback={<p className="ri-note">Loading the 50-model lab…</p>}>
+          <MathStrategyLab framework={framework} standings={standings} teams={teams} />
+        </Suspense>
       </TabsContent>
     </Tabs>
   </section>;
