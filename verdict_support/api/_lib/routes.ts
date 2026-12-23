@@ -15,6 +15,8 @@ import {
 import { callEngine } from './engines.js';
 import { askAi, configuredAiProviders, extractJsonObject } from './ai.js';
 import { finishCoachTurn, prepareCoachTurn } from '../../shared/debate-coach.mjs';
+import { resolveFlowRefinement } from '../../shared/flow-refine.mjs';
+import type { SharedDebateFlowEdge, SharedDebateFlowNode } from '../../shared/flow-refine.mjs';
 
 // Serverless equivalent of the local server's core routes. Every handler
 // validates the cheap things first (method, token shape, payload) before doing
@@ -24,7 +26,7 @@ import { finishCoachTurn, prepareCoachTurn } from '../../shared/debate-coach.mjs
 const VOICE = 'This API route is not available in this deployment yet. Run the local server for it.';
 const MIGRATED_ROUTES = [
   '/api/health', '/api/boards', '/api/admin/*', '/api/guest/*', '/api/auth/test-session', '/api/appeal', '/api/engines/*',
-  '/api/coach', '/api/debate-coach', '/api/motion/generate', '/api/tests/draft', '/api/debate/grade',
+  '/api/coach', '/api/debate-coach', '/api/motion/generate', '/api/tests/draft', '/api/debate/grade', '/api/flow/refine',
 ];
 
 // Warm-instance cache: SHA-256(normalisedArgument + rubricHash) -> grade. A
@@ -866,6 +868,40 @@ async function debateCoach(response: ApiResponse, request: ApiRequest, env: Env)
   }
 }
 
+/**
+ * Bounded AI flow refinement. The shared kernel owns validation and the
+ * deadline; this adapter only supplies the multi-provider call. A missing
+ * provider or any failure returns the deterministic baseline with HTTP 200.
+ */
+async function flowRefine(response: ApiResponse, request: ApiRequest, env: Env): Promise<void> {
+  const size = bodySize(request);
+  if (size === null) { errorJson(response, 400, 'Enter valid flow details and try again.'); return; }
+  if (size > MAX_BODY_BYTES) { errorJson(response, 413, 'Request is too large.'); return; }
+  if (!limitRequest(`flow-refine:${clientIp(request)}`, 20, 60 * 60 * 1000)) {
+    errorJson(response, 429, 'Too many refinement requests. Try again later.');
+    return;
+  }
+  const invoker = configuredAiProviders(env).length
+    ? async ({ motion, nodes, edges, signal }: { motion: string; nodes: readonly SharedDebateFlowNode[]; edges: readonly SharedDebateFlowEdge[]; signal?: AbortSignal }) => {
+      if (signal?.aborted) throw new Error('aborted');
+      const { reply, provider } = await askAi({
+        systemInstruction: [
+          'You refine an already-extracted debate flow. Return STRICT JSON only: {"refinedNodes":[...],"refinedEdges":[...]}.',
+          'refinedNodes entries are {"id","kind","text","confidence"}; use ONLY the supplied node ids and never invent one.',
+          'refinedEdges entries are {"fromNodeId","toNodeId","kind","weight"}; both endpoints must exist and a response must come from a speech at or after its target.',
+          'kind is claim, warrant, impact, rebuttal, poi or weighing. Edge kind is rebuts, weighs_against, concedes or supports.',
+          'Never restate seat, team, side or speech order. Keep text under 600 characters. No prose outside the JSON.',
+        ].join(' '),
+        conversation: JSON.stringify({ motion, nodes, edges }),
+        maxTokens: 1200,
+      }, env);
+      return { provider, refinement: reply };
+    }
+    : undefined;
+  const result = await resolveFlowRefinement(bodyOf(request), invoker, 3200);
+  json(response, 200, result, { 'cache-control': 'no-store' });
+}
+
 /** Entry point used by the Vercel catch-all function. */
 export async function handleRequest(request: ApiRequest, response: ApiResponse, env: Env = process.env as Env): Promise<void> {
   const match = matchRoute(request.method ?? 'GET', request.url ?? '/');
@@ -890,6 +926,7 @@ export async function handleRequest(request: ApiRequest, response: ApiResponse, 
     case 'engines-ballot': return enginesBallot(response, request, env);
     case 'coach-status': return coachStatus(response, env);
     case 'coach': return coach(response, request, env);
+    case 'flow-refine': return flowRefine(response, request, env);
     case 'debate-coach': return debateCoach(response, request, env);
     case 'motion-generate': return motionGenerate(response, request, env);
     case 'debate-grade': return debateGrade(response, request, env);
