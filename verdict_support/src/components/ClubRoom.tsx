@@ -267,9 +267,15 @@ export function ClubRoom() {
           // ones back into the authoritative snapshot, then release the ACKed.
           const merged = mergeInflightIntoSnapshot(message.state, readInflightOperations(message.state.roomCode));
           releaseInflight(merged.state.roomCode, merged.acknowledged);
-          roundRef.current = merged.state;
-          setRound(merged.state);
-          saveClubRound(merged.state);
+          // A snapshot has no monotonic lease (it is per page). Keep ours when
+          // the same host and epoch are still in charge, or every periodic
+          // snapshot would look like an expired lease.
+          const sameAuthority = merged.state.hostSeatId === current.hostSeatId
+            && (merged.state.hostEpoch ?? 0) === (current.hostEpoch ?? 0);
+          const adopted = sameAuthority ? { ...merged.state, lastHostHeartbeatMonoMs: current.lastHostHeartbeatMonoMs } : merged.state;
+          roundRef.current = adopted;
+          setRound(adopted);
+          saveClubRound(adopted);
         }
         return;
       }
@@ -391,10 +397,19 @@ export function ClubRoom() {
       const current = roundRef.current;
       const transport = transportRef.current;
       if (!current || !transport || current.hostSeatId !== seat.id || transport.status() !== 'connected') return;
+      const sentAtMs = Date.now();
+      const frame = digestHeartbeat(current, current.hostEpoch ?? 0, sentAtMs);
       transport.send({
         schema: CLUB_SCHEMA, roomCode: current.roomCode, senderId: seat.id, kind: 'heartbeat',
-        heartbeat: digestHeartbeat(current, current.hostEpoch ?? 0, Date.now()), sentAtMs: Date.now(),
+        heartbeat: frame, sentAtMs,
       });
+      // Broadcast is self:false, so the host never receives its own frame:
+      // refresh the local lease explicitly or it would look silent to itself.
+      const leased = reduceClubEvent(current, {
+        type: 'heartbeat', hostSeatId: seat.id, hostEpoch: frame.hostEpoch,
+        seq: frame.seq, merkleRoot: frame.merkleRoot, bucketHashes: frame.bucketHashes, sentAtMs,
+      }, seat.id, monotonicNow());
+      if (leased !== current) { roundRef.current = leased; setRound(leased); }
     };
     beat();
     const id = window.setInterval(beat, period);
@@ -405,7 +420,7 @@ export function ClubRoom() {
   // first, then lowest active seat) proposes the next epoch. The reducer revalidates
   // the claim, so a spectator or a stale host can never take the round.
   useEffect(() => {
-    if (status !== 'connected' || !round) return;
+    if (!online || status !== 'connected' || !round) return;
     const id = window.setInterval(() => {
       const current = roundRef.current;
       if (!current || current.hostSeatId === seat.id) return;
@@ -420,7 +435,7 @@ export function ClubRoom() {
       dispatch({ type: 'host-transfer', newHostSeatId: seat.id, nextEpoch: (current.hostEpoch ?? 0) + 1, reason: 'lease-expired' });
     }, 1000);
     return () => window.clearInterval(id);
-  }, [status, round?.roomCode, seat.id]);
+  }, [online, status, round?.roomCode, seat.id]);
 
   // Retry unacknowledged operations until a snapshot or a peer ACKs them.
   // Duplicates are harmless: the reducer dedupes by opId.
