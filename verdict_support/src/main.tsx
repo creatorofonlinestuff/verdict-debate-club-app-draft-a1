@@ -5,6 +5,7 @@ import { roomCodeFromPath } from './lib/arena';
 import './styles/index.css';
 import paletteCatalog from './styles/palettes.json';
 import { applyPaletteToDocument, parsePaletteCatalog, readStoredPalette } from './lib/palette-generator';
+import { registerServiceWorker } from './lib/offline/swRegister';
 
 // The arena pulls in the formal-semantics solvers, the streaming grader and
 // the failover WAL: keep it out of the first paint for non-arena routes.
@@ -36,3 +37,6 @@ createRoot(document.getElementById('root')!).render(
     <Root />
   </React.StrictMode>,
 );
+
+// Offline-first shell: production only, and never allowed to block first paint.
+registerServiceWorker();
