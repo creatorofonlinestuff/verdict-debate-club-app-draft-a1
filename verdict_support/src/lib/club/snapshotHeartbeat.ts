@@ -5,7 +5,7 @@
 // Heartbeats carry only the root and its buckets, never a ballot draft or a
 // note, so an observer learns "we differ" and nothing else.
 
-import type { ClubBallot, ClubFlowNode, ClubRoundState, ClubSeat } from '../liveClub';
+import type { ClubBallot, ClubRoundState, ClubSeat } from '../liveClub';
 
 export type HeartbeatBucket = 'cards' | 'speakers' | 'timer' | 'ballotsMeta';
 
@@ -68,9 +68,13 @@ export function preferHostEpoch(candidate: { hostEpoch: number; id: string }, cu
   return candidate.id.localeCompare(current.id) < 0;
 }
 
-const canonicalCards = (flow: ClubFlowNode[]): unknown[] =>
-  by(Array.isArray(flow) ? flow : [], card => card.id)
-    .map(card => ({ id: card.id, side: card.side, kind: card.kind, claim: card.claim, warrant: card.warrant, impact: card.impact, status: card.status, segmentIndex: card.segmentIndex, author: card.authorSeatId }));
+const canonicalCards = (state: ClubRoundState): unknown => ({
+  nodes: by(Array.isArray(state.flow) ? state.flow : [], card => card.id)
+    .map(card => ({ id: card.id, side: card.side, kind: card.kind, claim: card.claim, warrant: card.warrant, impact: card.impact, status: card.status, segmentIndex: card.segmentIndex, author: card.authorSeatId })),
+  edges: (Array.isArray(state.flowEdges) ? state.flowEdges : [])
+    .map(edge => ({ id: edge.id, from: edge.from, to: edge.to, kind: edge.kind }))
+    .sort((left, right) => left.id.localeCompare(right.id)),
+});
 
 /** Released ballots only: a draft can never enter a digest. */
 const canonicalBallots = (ballots: ClubBallot[]): unknown[] =>
@@ -95,10 +99,13 @@ const canonicalTimer = (state: ClubRoundState): unknown => ({
       maxSeconds: state.timer.anchor.maxSeconds,
     },
   } : {}),
+  newMatter: (state.newMatterFlags ?? [])
+    .map(flag => ({ segmentIndex: flag.segmentIndex, elapsedMs: flag.elapsedMs }))
+    .sort((left, right) => left.segmentIndex - right.segmentIndex || left.elapsedMs - right.elapsedMs),
 });
 
 const bucketPayloads = (state: ClubRoundState): Record<HeartbeatBucket, unknown> => ({
-  cards: canonicalCards(state.flow),
+  cards: canonicalCards(state),
   speakers: canonicalSpeakers(state.participants),
   timer: canonicalTimer(state),
   ballotsMeta: canonicalBallots(state.ballots),

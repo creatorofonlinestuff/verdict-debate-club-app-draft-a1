@@ -10,6 +10,7 @@ import { schulzeRank } from '../lib/math/socialChoice';
 import { buildFairnessReceipt } from '../lib/math/fairnessReceipt';
 import { conservativeRating, newSkillRating, updateMultiTeamRatings, type SkillRating } from '../lib/models/ratings';
 import { newGlickoRating, glickoUpdate, powerPair, speakerPointDistribution, type GlickoRating, type TeamStanding, type TournamentBallot } from '../lib/tournament';
+import { computeBpStandings, computeTwoTeamStandings } from '../lib/tournamentEngine';
 import { CalcPopover } from './CalcPopover';
 import { CryptoIntegrityPanel } from './CryptoIntegrityPanel';
 import {
@@ -58,6 +59,48 @@ export function TournamentCommandCenter({ teams, standings, ballots }: {
       setExportNote(ok ? `Saved ${filename}` : 'Downloads are unavailable in this browser.');
     } catch (error) {
       setExportNote(error instanceof Error ? error.message : 'The export could not be built.');
+    }
+  }
+
+  /**
+   * The interoperable bundle is lazy-loaded: its XML/CSV writers never enter the
+   * room's initial chunk. One click writes the JSON bundle, both machine CSVs
+   * and the Calico XML archive.
+   */
+  async function exportFullBundle(): Promise<void> {
+    try {
+      const { calicoXml, roundResultsTabbycatCsv, standingsTabbycatCsv, tabbycatBundleJson, validateBundle } = await import('../lib/tabbycatExport');
+      const bundleResults = ballots.flatMap((ballot, ballotIndex) =>
+        (Array.isArray(ballot.ranks) ? ballot.ranks : []).filter(Boolean).map((team, index) => {
+          const score = Number(ballot.speakerPoints?.[team]);
+          return {
+            round,
+            room: ballot.room ?? '',
+            judge: ballot.judge ?? `Judge ${ballotIndex + 1}`,
+            teamId: team,
+            teamName: team,
+            position: index === 0 ? 'Government' : 'Opposition',
+            rank: index + 1,
+            speakerPoints: Number.isFinite(score) ? [score] : [],
+            win: index === 0,
+          };
+        }));
+      const bundleStandings = (standings ?? []).map((row, index) => ({
+        rank: index + 1, teamId: row.team, teamName: row.name, wins: row.wins, points: row.points, speakerTotal: row.points,
+      }));
+      const bundle = { tournament: 'Verdict Debate Club', dataset: tabbycatDataset, roundResults: bundleResults, standings: bundleStandings };
+      const validation = validateBundle(bundle);
+      if (!validation.ok) { setExportNote(validation.errors.slice(0, 3).join(' · ')); return; }
+      const files: [string, string, string][] = [
+        ['tabbycat-bundle.json', tabbycatBundleJson(bundle), 'application/json'],
+        ['round_results.csv', roundResultsTabbycatCsv(bundle.roundResults), 'text/csv'],
+        ['standings-tabbycat.csv', standingsTabbycatCsv(bundle.standings), 'text/csv'],
+        ['calico-tournament.xml', calicoXml(bundle), 'application/xml'],
+      ];
+      const saved = files.filter(([name, text, mime]) => downloadTextFile(name, text, mime)).length;
+      setExportNote(`Saved ${saved}/${files.length} bundle files`);
+    } catch (error) {
+      setExportNote(error instanceof Error ? error.message : 'The bundle could not be built.');
     }
   }
 
@@ -115,6 +158,31 @@ export function TournamentCommandCenter({ teams, standings, ballots }: {
     points: row.wins,
     pastOpponents: row.opponents,
   })), { exactLimit: 20 }), [standings, teams]);
+
+  // BP rooms are rank-ordered ballots; 2-team formats are the same ballot read
+  // as prop/opp. Both tables share the deterministic tie-break chain.
+  const bpStandings = useMemo(() => computeBpStandings(ballots.map((ballot, index) => ({
+    round: Math.max(1, Math.round(Number(ballot.round) || round)),
+    room: ballot.room ?? index + 1,
+    teams: (Array.isArray(ballot.ranks) ? ballot.ranks : []).filter(Boolean).map((team, rank) => ({
+      team,
+      rank: rank + 1,
+      speakerPoints: Number.isFinite(Number(ballot.speakerPoints?.[team])) ? [Number(ballot.speakerPoints?.[team])] : [],
+    })),
+  }))), [ballots, round]);
+  const twoTeamStandings = useMemo(() => computeTwoTeamStandings(teams.map(team => team.id), ballots.flatMap(ballot => {
+    const ranks = (Array.isArray(ballot.ranks) ? ballot.ranks : []).filter(Boolean);
+    if (ranks.length < 2) return [];
+    const roundNumber = Math.max(1, Math.round(Number(ballot.round) || round));
+    const points = (team: string) => {
+      const value = Number(ballot.speakerPoints?.[team]);
+      return Number.isFinite(value) ? value : 0;
+    };
+    return [
+      { round: roundNumber, team: ranks[0], opponent: ranks[1], side: 'prop' as const, won: true, speakerPoints: points(ranks[0]) },
+      { round: roundNumber, team: ranks[1], opponent: ranks[0], side: 'opp' as const, won: false, speakerPoints: points(ranks[1]) },
+    ];
+  })), [teams, ballots, round]);
 
   function toggleCheckIn(name: string) {
     commit({ ...command, checkedIn: checkedIn.has(name) ? command.checkedIn.filter(item => item !== name) : [...command.checkedIn, name] });
@@ -358,6 +426,32 @@ export function TournamentCommandCenter({ teams, standings, ballots }: {
           </Table>
           <CalcPopover formula="display = μ − 3σ · update = gradient of the Plackett-Luce likelihood" title="How TrueSkill-style ratings work">Each room treats the rank order as a Plackett-Luce outcome; the winner's probability mass is subtracted from the field, scaled by each team's uncertainty, and σ shrinks as evidence accumulates. The conservative display rating keeps a lucky round from inflating a rank.</CalcPopover>
 
+          <h4>BP power table <Badge tone="muted">3 · 2 · 1 · 0</Badge></h4>
+          {bpStandings.length ? <Table aria-label="British Parliamentary standings">
+            <TableHeader><TableRow><TableHead>#</TableHead><TableHead>Team</TableHead><TableHead className="numeric">Points</TableHead><TableHead className="numeric">Trimmed</TableHead><TableHead className="numeric">Speakers</TableHead><TableHead className="numeric">1st</TableHead></TableRow></TableHeader>
+            <TableBody>{bpStandings.slice(0, 12).map(row => <TableRow key={row.team}>
+              <TableCell className="numeric">{row.rank}</TableCell>
+              <TableCell>{row.team}</TableCell>
+              <TableCell className="numeric">{row.teamPoints}</TableCell>
+              <TableCell className="numeric">{row.trimmedMean.toFixed(1)}</TableCell>
+              <TableCell className="numeric">{row.speakerTotal}</TableCell>
+              <TableCell className="numeric">{row.firsts}</TableCell>
+            </TableRow>)}</TableBody>
+          </Table> : <p className="command-empty">Rank four-team rooms to build the BP table.</p>}
+
+          <h4>Two-team Swiss table <Badge tone="muted">Buchholz</Badge></h4>
+          {twoTeamStandings.length ? <Table aria-label="Two-team Swiss standings">
+            <TableHeader><TableRow><TableHead>#</TableHead><TableHead>Team</TableHead><TableHead className="numeric">Wins</TableHead><TableHead className="numeric">Speakers</TableHead><TableHead className="numeric">Buchholz</TableHead><TableHead>Record</TableHead></TableRow></TableHeader>
+            <TableBody>{twoTeamStandings.slice(0, 12).map((row, index) => <TableRow key={row.team}>
+              <TableCell className="numeric">{index + 1}</TableCell>
+              <TableCell>{row.team}</TableCell>
+              <TableCell className="numeric">{row.wins}</TableCell>
+              <TableCell className="numeric">{row.speakerTotal}</TableCell>
+              <TableCell className="numeric">{row.buchholz}</TableCell>
+              <TableCell>{row.sideBalance.prop}P–{row.sideBalance.opp}O</TableCell>
+            </TableRow>)}</TableBody>
+          </Table> : <p className="command-empty">Enter at least two ranked teams on a ballot to build the Swiss table.</p>}
+
           <div className="command-analytics">
             <h4>Speaker-point distribution</h4>
             {distribution.length ? <div className="command-histogram" role="img" aria-label="Speaker-point distribution">
@@ -416,6 +510,7 @@ export function TournamentCommandCenter({ teams, standings, ballots }: {
               <button type="button" className="button secondary" onClick={() => exportText('tabbycat-speakers.csv', () => tabbycatCsvFiles(tabbycatDataset).speakers)}>Tabbycat · speakers</button>
               <button type="button" className="button secondary" onClick={() => exportText('tabbycat-adjudicators.csv', () => tabbycatCsvFiles(tabbycatDataset).adjudicators)}>Tabbycat · adjudicators</button>
               <button type="button" className="button secondary" onClick={() => exportText('tabbycat-venues.csv', () => tabbycatCsvFiles(tabbycatDataset).venues)}>Tabbycat · venues</button>
+              <button type="button" className="button secondary" onClick={() => void exportFullBundle()}>Tabbycat/Calico · full bundle</button>
             </div>
             {exportNote && <p className="command-empty" role="status">{exportNote}</p>}
           </section>

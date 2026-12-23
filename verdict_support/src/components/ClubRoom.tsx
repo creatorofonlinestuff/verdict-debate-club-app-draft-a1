@@ -4,7 +4,7 @@ import { buildBallot, type Ballot } from '../lib/adjudicator/ballot';
 import type { FlowCard } from '../lib/flow';
 import {
   CLUB_ROLES, CLUB_SCHEMA, HOST_LEASE_TIMEOUT_MS, HEARTBEAT_ACTIVE_MS, HEARTBEAT_IDLE_MS, applyClubOperation, clubTimerSnapshot, consumeRateLimit, createClubRound,
-  createLocalClubTransport, createRoomCode, createSeat, createSupabaseClubTransport, drainClubOperations, eligibleHostClaimants, monotonicNow,
+  createLocalClubTransport, createRoomCode, createSeat, createSupabaseClubTransport, drainClubOperations, eligibleHostClaimants, monotonicNow, poiRemainingMs,
   acknowledgeInflightOperations, addInflightOperation, loadClubRound, mergeInflightIntoSnapshot, normalizeRoomCode, preferSnapshot, pruneExpiredRooms, queueClubOperation, readInflightOperations, realtimeChannelStats, reduceClubEvent, saveClubRound,
   type ClubEvent, type ClubFlowNode, type ClubFormatId, type ClubMessage, type ClubOperation,
   type ClubPanelBallot, type ClubPanelMessage, type ClubRole, type ClubRoundState, type ClubSeat, type ClubTransport,
@@ -15,6 +15,7 @@ import { clearOfflineOperation, loadOfflineOperations, loadOfflineRoom, saveOffl
 import { clubStatusLabel } from '../lib/club/statusLabels';
 import { digestHeartbeat, heartbeatMismatch } from '../lib/club/snapshotHeartbeat';
 import { computeElapsedMs, computeRemainingSeconds, estimateServerOffset, type ClockSample } from '../lib/club/timerSync';
+import { extractFlowUnits, type SpeechFlowUnit } from '../lib/speechToFlow';
 import { RfdDrawer } from './RfdDrawer';
 import { ClubTabulation } from './ClubTabulation';
 import { Badge } from './ui';
@@ -87,6 +88,7 @@ export function ClubRoom() {
   const [hostNotice, setHostNotice] = useState('');
   const [copied, setCopied] = useState(false);
   const [composer, setComposer] = useState({ claim: '', warrant: '', impact: '', side: 'proposition' as ClubFlowNode['side'], kind: 'argument' as ClubFlowNode['kind'] });
+  const [speechDraft, setSpeechDraft] = useState('');
   const [ballot, setBallot] = useState<Ballot | null>(null);
   const [panelDrafts, setPanelDrafts] = useState<Record<string, ClubPanelBallot>>({});
   const [panelBlocked, setPanelBlocked] = useState('');
@@ -623,6 +625,52 @@ export function ClubRoom() {
     setComposer(current => ({ ...current, claim: '', warrant: '', impact: '' }));
   }
 
+  // Deterministic transcript -> flow kernel. Each unit is upserted by its
+  // content-addressed id, so pasting the same speech twice changes nothing.
+  function extractSpeech(): void {
+    const current = roundRef.current;
+    if (!current || !speechDraft.trim()) return;
+    const priorUnits: SpeechFlowUnit[] = current.flow.flatMap(node => node.sourceUnitId ? [{
+      id: node.sourceUnitId,
+      kind: node.kind === 'rebuttal' ? 'rebuttal' as const : node.kind === 'weighing' ? 'weighing' as const : node.kind === 'poi' ? 'poi' as const : 'claim' as const,
+      side: node.side,
+      seatId: node.authorSeatId,
+      text: node.claim,
+      sentenceIndex: 0,
+      atMs: 0,
+      confidence: node.confidence ?? 0.5,
+      parentId: null,
+      targets: [],
+      status: node.status === 'dropped' ? 'dropped' as const : node.status === 'answered' ? 'answered' as const : 'open' as const,
+    }] : []);
+    const extraction = extractFlowUnits(speechDraft, {
+      seatId: seat.id,
+      side: mySeat?.side ?? 'neutral',
+      priorUnits,
+      isSummary: mySeat?.role === 'chair' || mySeat?.role === 'wing',
+    });
+    const segmentIndex = snapshot?.segmentIndex ?? 0;
+    for (const unit of extraction.units) {
+      dispatch({
+        type: 'flow-node-upsert',
+        node: {
+          id: unit.id, side: unit.side,
+          kind: unit.kind === 'rebuttal' ? 'rebuttal' : unit.kind === 'weighing' ? 'weighing' : unit.kind === 'poi' ? 'poi' : 'argument',
+          claim: unit.text,
+          warrant: unit.kind === 'warrant' ? unit.text : '',
+          impact: unit.kind === 'impact' ? unit.text : '',
+          status: unit.status === 'conceded' ? 'answered' : unit.status === 'answered' ? 'answered' : unit.status === 'dropped' ? 'dropped' : 'open',
+          segmentIndex, authorSeatId: seat.id, createdAtMs: Date.now(),
+          confidence: unit.confidence, sourceUnitId: unit.id,
+        },
+      });
+    }
+    for (const edge of extraction.edges) {
+      dispatch({ type: 'flow-edge-link', edge: { id: edge.id, from: edge.from, to: edge.to, kind: edge.kind } });
+    }
+    setSpeechDraft('');
+  }
+
   function generateBallot(): void {
     if (!round) return;
     const cards = round.flow.map(flowCardOf);
@@ -727,17 +775,20 @@ export function ClubRoom() {
                 <button type="button" className="button" onClick={() => dispatchTimer('previous')} disabled={!canManage || snapshot.segmentIndex === 0}>← Previous</button>
                 <button type="button" className="button" onClick={() => dispatchTimer('next')} disabled={!canManage || snapshot.segmentIndex >= snapshot.segmentCount - 1}>Next →</button>
                 <button type="button" className="quiet-link" onClick={() => dispatchTimer('reset')} disabled={!canManage}>Reset</button>
+                {isPanel && /whip|summary|reply/i.test(snapshot.segment.name) && <button type="button" className="quiet-link" onClick={() => dispatch({ type: 'new-matter-flag', atMs: serverNowMs, note: '' })} disabled={!round.timer.anchor}>Flag new matter</button>}
               </div>
+              {round.newMatterFlags.length > 0 && <p className="club-note">{round.newMatterFlags.length} new-matter flag{round.newMatterFlags.length === 1 ? '' : 's'} · last at {clock(round.newMatterFlags[round.newMatterFlags.length - 1].elapsedMs)}</p>}
             </article>
 
             <article className="club-block club-poi">
               <header><span>POI QUEUE</span><b>{pendingPois.length} waiting</b></header>
-              <button type="button" className="button primary full" onClick={() => dispatch({ type: 'poi-offer', poi: { id: `poi-${Date.now()}`, fromSeatId: seat.id, fromLabel: seat.name, toSegmentIndex: snapshot.segmentIndex, status: 'pending', offeredAtMs: Date.now(), resolvedAtMs: null } })} disabled={!snapshot.poiWindowOpen || !['prop', 'opp'].includes(mySeat?.role ?? '')}>Offer a point of information</button>
+              {round.pois.filter(poi => poi.status === 'accepted').map(poi => <p key={poi.id} className="club-note" role="timer">POI in progress · {Math.ceil(poiRemainingMs(poi, serverNowMs) / 1000)}s left</p>)}
+              <button type="button" className="button primary full" onClick={() => dispatch({ type: 'poi-offer', poi: { id: `poi-${Date.now()}`, fromSeatId: seat.id, fromLabel: seat.name, toSegmentIndex: snapshot.segmentIndex, status: 'pending', offeredAtMs: Date.now() + clockSync.offsetMs, resolvedAtMs: null } })} disabled={!snapshot.poiWindowOpen || !['prop', 'opp'].includes(mySeat?.role ?? '')}>Offer a point of information</button>
               <p className="club-note">{snapshot.segment.poiAllowed ? snapshot.poiWindowOpen ? 'The floor is open: offer a short question or concession.' : `POIs open after ${snapshot.segment.protectedTimeSeconds}s and close ${snapshot.segment.poiCloseBeforeEndSeconds}s before time.` : 'This speech does not take POIs.'}</p>
               <ul className="club-poi-list">
                 {pendingPois.map(poi => <li key={poi.id}>
                   <div><b>{poi.fromLabel}</b><small>speech {poi.toSegmentIndex + 1}</small></div>
-                  <div><button type="button" onClick={() => dispatch({ type: 'poi-resolve', id: poi.id, status: 'accepted', atMs: Date.now() })} disabled={!canManage && !['prop', 'opp'].includes(mySeat?.role ?? '')}>Accept</button><button type="button" onClick={() => dispatch({ type: 'poi-resolve', id: poi.id, status: 'declined', atMs: Date.now() })} disabled={!canManage && !['prop', 'opp'].includes(mySeat?.role ?? '')}>Decline</button><button type="button" onClick={() => dispatch({ type: 'poi-resolve', id: poi.id, status: 'withdrawn', atMs: Date.now() })} disabled={!canManage && !['prop', 'opp'].includes(mySeat?.role ?? '')}>Withdraw</button></div>
+                  <div><button type="button" onClick={() => dispatch({ type: 'poi-resolve', id: poi.id, status: 'accepted', atMs: Date.now() + clockSync.offsetMs })} disabled={!canManage && !['prop', 'opp'].includes(mySeat?.role ?? '')}>Accept</button><button type="button" onClick={() => dispatch({ type: 'poi-resolve', id: poi.id, status: 'declined', atMs: Date.now() + clockSync.offsetMs })} disabled={!canManage && !['prop', 'opp'].includes(mySeat?.role ?? '')}>Decline</button><button type="button" onClick={() => dispatch({ type: 'poi-resolve', id: poi.id, status: 'withdrawn', atMs: Date.now() + clockSync.offsetMs })} disabled={!canManage && !['prop', 'opp'].includes(mySeat?.role ?? '')}>Withdraw</button></div>
                 </li>)}
                 {!pendingPois.length && <li className="empty">No offers waiting. The speaker decides; the clock decides when.</li>}
               </ul>
@@ -747,6 +798,11 @@ export function ClubRoom() {
           <div className="club-console">
             <article className="club-block club-flow">
               <header><span>LIVE FLOW · {round.flow.length} CARDS</span><b>{round.flow.filter(node => node.status === 'dropped').length} dropped</b></header>
+              <details className="club-speech-flow">
+                <summary>Paste a speech → flow nodes</summary>
+                <label className="field">Transcript<textarea value={speechDraft} onChange={event => setSpeechDraft(event.target.value)} rows={4} maxLength={20_000} placeholder="[00:00] They said... Because... This means..." /></label>
+                <button type="button" className="button secondary" onClick={extractSpeech} disabled={!mySeat || mySeat.role === 'spectator' || speechDraft.trim().length < 12}>Extract flow nodes</button>
+              </details>
               <div className="club-composer">
                 <label className="field">Claim<input value={composer.claim} onChange={event => setComposer(current => ({ ...current, claim: event.target.value }))} maxLength={400} placeholder="One sentence" /></label>
                 <label className="field">Warrant<input value={composer.warrant} onChange={event => setComposer(current => ({ ...current, warrant: event.target.value }))} maxLength={600} placeholder="Mechanism" /></label>

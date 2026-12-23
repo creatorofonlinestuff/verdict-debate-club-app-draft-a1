@@ -87,7 +87,19 @@ export type ClubPoi = {
   status: PoiStatus;
   offeredAtMs: number;
   resolvedAtMs: number | null;
+  /** Set when the speaker accepts: the anchored 15-second POI window. */
+  acceptedAtMs?: number | null;
+  expiresAtMs?: number | null;
 };
+
+/** A POI runs for fifteen seconds once the speaker accepts it. */
+export const POI_SPEAKING_WINDOW_MS = 15_000;
+
+/** Milliseconds left in an accepted POI, clamped at zero. */
+export function poiRemainingMs(poi: ClubPoi, nowMs: number): number {
+  if (!poi || poi.status !== 'accepted' || !Number.isFinite(Number(poi.expiresAtMs))) return 0;
+  return Math.max(0, Number(poi.expiresAtMs) - Math.max(0, Number(nowMs) || 0));
+}
 
 export type ClubFlowNode = {
   id: string;
@@ -100,6 +112,27 @@ export type ClubFlowNode = {
   segmentIndex: number;
   authorSeatId: string;
   createdAtMs: number;
+  /** Deterministic extractor confidence, when the card came from speech-to-flow. */
+  confidence?: number;
+  /** The speech-to-flow unit that produced this card, for idempotent replay. */
+  sourceUnitId?: string;
+  /** An official adjudicator card: only judges may rewrite it. */
+  locked?: boolean;
+};
+
+export type ClubFlowEdgeKind = 'supports' | 'rebuts' | 'weighs' | 'concedes';
+export type ClubFlowEdge = { id: string; from: string; to: string; kind: ClubFlowEdgeKind };
+
+/** A judge's timestamped suspicion of new matter in a whip / summary / reply. */
+export type ClubNewMatterFlag = {
+  id: string;
+  segmentIndex: number;
+  /** Server-clock timestamp supplied by the tagger. */
+  atMs: number;
+  /** Elapsed speaking time at the tag, derived from the speech anchor. */
+  elapsedMs: number;
+  taggedBySeatId: string;
+  note: string;
 };
 
 export type ClubBallot = {
@@ -128,6 +161,10 @@ export type ClubRoundState = {
   timer: ClubTimer;
   pois: ClubPoi[];
   flow: ClubFlowNode[];
+  /** Clash/support links between flow nodes (bounded, append-only). */
+  flowEdges: ClubFlowEdge[];
+  /** Judge-tagged new-matter warnings, one per suspicious moment. */
+  newMatterFlags: ClubNewMatterFlag[];
   /** Released ballots only - see the panel channel for drafts. */
   ballots: ClubBallot[];
   revision: number;
@@ -171,6 +208,9 @@ export type ClubEvent =
   | { type: 'poi-offer'; poi: ClubPoi }
   | { type: 'poi-resolve'; id: string; status: PoiStatus; atMs: number }
   | { type: 'flow-add'; node: ClubFlowNode }
+  | { type: 'flow-node-upsert'; node: ClubFlowNode }
+  | { type: 'flow-edge-link'; edge: ClubFlowEdge }
+  | { type: 'new-matter-flag'; atMs: number; note?: string }
   | { type: 'flow-status'; id: string; status: ClubFlowNode['status'] }
   | { type: 'flow-remove'; id: string }
   | { type: 'ballot'; ballot: ClubBallot }
@@ -239,6 +279,8 @@ export function createClubRound(input: { roomCode: string; motion: string; forma
     timer: { segmentIndex: 0, running: false, startedAtMs: null, elapsedMs: 0 },
     pois: [],
     flow: [],
+    flowEdges: [],
+    newMatterFlags: [],
     ballots: [],
     revision: 1,
     updatedAtMs: Date.now(),
@@ -319,7 +361,7 @@ export function eligibleHostClaimants(state: ClubRoundState, nowMs = Date.now(),
  */
 export function reduceClubEvent(state: ClubRoundState, event: ClubEvent, actorId: string, nowMonoMs: number = monotonicNow()): ClubRoundState {
   if (!state || state.schema !== CLUB_SCHEMA || !event || typeof event !== 'object') return state;
-  const next = { ...state, participants: [...state.participants], pois: [...state.pois], flow: [...state.flow], ballots: [...state.ballots], timer: { ...state.timer } };
+  const next = { ...state, participants: [...state.participants], pois: [...state.pois], flow: [...state.flow], flowEdges: [...(state.flowEdges ?? [])], newMatterFlags: [...(state.newMatterFlags ?? [])], ballots: [...state.ballots], timer: { ...state.timer } };
   const bump = () => {
     next.revision = state.revision + 1;
     next.updatedAtMs = Math.max(Date.now(), state.updatedAtMs + 1);
@@ -408,16 +450,19 @@ export function reduceClubEvent(state: ClubRoundState, event: ClubEvent, actorId
       const currentSegment = format.segments[clamp(state.timer.segmentIndex, 0, format.segments.length - 1)];
       // Anchored timers live on server time; legacy timers bank elapsed time
       // against the wall clock carried by the event itself.
-      const serverNowMs = Number.isFinite(Number(event.serverNowMs)) ? Math.max(0, Number(event.serverNowMs)) : Math.max(0, Number(event.atMs) || 0);
+      const hasServerClock = Number.isFinite(Number(event.serverNowMs));
+      const serverNowMs = hasServerClock ? Math.max(0, Number(event.serverNowMs)) : Math.max(0, Number(event.atMs) || 0);
       const speakerId = clean(event.speakerId, 60) || state.timer.anchor?.speakerId || actorId;
       const bankedMs = timerElapsed(state.timer, state.timer.anchor ? serverNowMs : event.atMs);
-      const anchor = (elapsedMs: number, running: boolean, maxSeconds: number) => ({
+      // A legacy caller gets no anchor at all: the wall-clock fields keep
+      // working exactly as before. Any server-clock caller gets the monotonic one.
+      const anchor = (elapsedMs: number, running: boolean, maxSeconds: number) => hasServerClock || state.timer.anchor ? {
         anchorServerMs: serverNowMs,
         elapsedAtAnchorMs: Math.max(0, Math.round(elapsedMs)),
         running,
         speakerId,
         maxSeconds: Math.max(0, Math.round(maxSeconds)),
-      });
+      } : undefined;
       if (event.action === 'start') {
         if (next.timer.running) return state;
         next.timer = { ...next.timer, running: true, startedAtMs: event.atMs, anchor: anchor(bankedMs, true, Number(event.maxSeconds) || currentSegment.durationSeconds) };
@@ -479,6 +524,15 @@ export function reduceClubEvent(state: ClubRoundState, event: ClubEvent, actorId
       if (!poi || state.phase !== 'live' || !isSpeaker(actorId)) return state;
       if (next.pois.filter(entry => entry.status === 'pending').length >= 2) return state;
       if (next.pois.some(entry => entry.status === 'pending' && entry.fromSeatId === poi.fromSeatId)) return state;
+      // An anchored clock enforces the protected-time window exactly. Legacy
+      // fixtures without an anchor keep the historical permissive behaviour.
+      if (state.timer.anchor) {
+        const format = getFormatConfig(state.formatId);
+        const segment = format.segments[clamp(state.timer.segmentIndex, 0, format.segments.length - 1)];
+        const elapsedMs = timerElapsed(state.timer, Math.max(0, Number(poi.offeredAtMs) || 0));
+        const durationMs = segment.durationSeconds * 1000;
+        if (!segment.poiAllowed || elapsedMs < segment.protectedTimeSeconds * 1000 || elapsedMs >= durationMs - segment.poiCloseBeforeEndSeconds * 1000) return state;
+      }
       const entry: ClubPoi = {
         id: clean(poi.id, 60) || `poi-${Date.now()}`,
         fromSeatId: actorId,
@@ -496,7 +550,12 @@ export function reduceClubEvent(state: ClubRoundState, event: ClubEvent, actorId
       if (!['accepted', 'declined', 'withdrawn', 'expired'].includes(event.status)) return state;
       const index = next.pois.findIndex(poi => poi.id === event.id && poi.status === 'pending');
       if (index < 0) return state;
-      next.pois[index] = { ...next.pois[index], status: event.status, resolvedAtMs: event.atMs };
+      next.pois[index] = {
+        ...next.pois[index],
+        status: event.status,
+        resolvedAtMs: event.atMs,
+        ...(event.status === 'accepted' ? { acceptedAtMs: event.atMs, expiresAtMs: event.atMs + POI_SPEAKING_WINDOW_MS } : {}),
+      };
       return bump();
     }
     case 'flow-add': {
@@ -513,6 +572,84 @@ export function reduceClubEvent(state: ClubRoundState, event: ClubEvent, actorId
         authorSeatId: actorId,
         createdAtMs: Math.max(0, Number(node.createdAtMs) || Date.now()),
       }];
+      return bump();
+    }
+    case 'flow-node-upsert': {
+      // Idempotent merge keyed by node id: a replayed packet cannot duplicate a
+      // card, and an author can never be rewritten by the merge.
+      const node = event.node;
+      if (!node || !isBench(actorId)) return state;
+      const id = clean(node.id, 60);
+      const claim = clean(node.claim, 400);
+      if (!id || claim.length < 3) return state;
+      const judge = ['chair', 'wing'].includes(roleOf(actorId) ?? '') || actorId === state.hostSeatId;
+      const index = next.flow.findIndex(entry => entry.id === id);
+      if (index < 0) {
+        if (next.flow.length >= 200) return state;
+        next.flow = [...next.flow, {
+          ...node, id, claim,
+          warrant: clean(node.warrant, 600),
+          impact: clean(node.impact, 400),
+          status: ['open', 'answered', 'dropped', 'extended'].includes(node.status) ? node.status : 'open',
+          segmentIndex: clamp(Math.round(Number(node.segmentIndex) || 0), 0, 40),
+          authorSeatId: actorId,
+          createdAtMs: Math.max(0, Number(node.createdAtMs) || Date.now()),
+          confidence: Number.isFinite(Number(node.confidence)) ? clamp(Number(node.confidence), 0, 1) : 0.5,
+          sourceUnitId: clean(node.sourceUnitId, 80) || undefined,
+          locked: Boolean(node.locked) && judge,
+        }];
+      } else {
+        const existing = next.flow[index];
+        if (existing.authorSeatId !== actorId && !judge) return state;
+        if (existing.locked && !judge) return state;
+        const updated: ClubFlowNode = {
+          ...existing,
+          claim,
+          warrant: clean(node.warrant, 600),
+          impact: clean(node.impact, 400),
+          status: ['open', 'answered', 'dropped', 'extended'].includes(node.status) ? node.status : existing.status,
+          segmentIndex: clamp(Math.round(Number(node.segmentIndex) || existing.segmentIndex), 0, 40),
+          confidence: Number.isFinite(Number(node.confidence)) ? clamp(Number(node.confidence), 0, 1) : existing.confidence,
+          sourceUnitId: clean(node.sourceUnitId, 80) || existing.sourceUnitId,
+          locked: existing.locked || (Boolean(node.locked) && judge),
+        };
+        if (JSON.stringify(updated) === JSON.stringify(existing)) return state;
+        next.flow[index] = updated;
+      }
+      return bump();
+    }
+    case 'flow-edge-link': {
+      if (!isBench(actorId)) return state;
+      const edge = event.edge;
+      if (!edge) return state;
+      const from = clean(edge.from, 60);
+      const to = clean(edge.to, 60);
+      if (!from || !to || from === to) return state;
+      if (!next.flow.some(node => node.id === from) || !next.flow.some(node => node.id === to)) return state;
+      const kind: ClubFlowEdgeKind = ['supports', 'rebuts', 'weighs', 'concedes'].includes(edge.kind) ? edge.kind : 'supports';
+      const judge = ['chair', 'wing'].includes(roleOf(actorId) ?? '') || actorId === state.hostSeatId;
+      if (!judge && next.flow.some(node => (node.id === from || node.id === to) && node.locked)) return state;
+      const id = clean(edge.id, 80) || `edge-${from}-${to}-${kind}`;
+      if (next.flowEdges.some(entry => entry.id === id)) return state;
+      next.flowEdges = [...next.flowEdges, { id, from, to, kind }].slice(-400);
+      return bump();
+    }
+    case 'new-matter-flag': {
+      // Only a judge (or the host) may tag new matter, only in a summary /
+      // whip / reply, and only against the anchored speech clock.
+      if (state.phase !== 'live') return state;
+      const judge = ['chair', 'wing'].includes(roleOf(actorId) ?? '') || actorId === state.hostSeatId;
+      if (!judge || !state.timer.anchor) return state;
+      const format = getFormatConfig(state.formatId);
+      const segmentIndex = clamp(state.timer.segmentIndex, 0, format.segments.length - 1);
+      if (!/whip|summary|reply/i.test(format.segments[segmentIndex].name)) return state;
+      const atMs = Math.max(0, Number(event.atMs) || 0);
+      const elapsedMs = Math.round(timerElapsed(state.timer, atMs));
+      const id = `nm-${segmentIndex}-${elapsedMs}-${actorId}`;
+      if (next.newMatterFlags.some(flag => flag.id === id)) return state;
+      next.newMatterFlags = [...next.newMatterFlags, {
+        id, segmentIndex, atMs, elapsedMs, taggedBySeatId: actorId, note: clean(event.note, 200),
+      }].slice(-40);
       return bump();
     }
     case 'flow-status': {
@@ -546,12 +683,15 @@ export function reduceClubEvent(state: ClubRoundState, event: ClubEvent, actorId
 }
 
 const HOST_AUTHORITY_EVENTS = new Set<ClubEvent['type']>([
-  'timer', 'phase', 'motion', 'format', 'role', 'ballot', 'ballot-release', 'host-transfer', 'heartbeat',
+  'timer', 'phase', 'motion', 'format', 'role', 'ballot', 'ballot-release', 'host-transfer', 'heartbeat', 'new-matter-flag',
 ]);
 
 const operationKey = (event: ClubEvent, clientId: string): string => {
   switch (event.type) {
     case 'flow-add': return `flow:add:${event.node?.id ?? ''}`;
+    case 'flow-node-upsert': return `flow:node:${event.node?.id ?? ''}`;
+    case 'flow-edge-link': return `flow:edge:${event.edge?.id ?? ''}`;
+    case 'new-matter-flag': return `new-matter:${Math.round(Number(event.atMs) || 0)}`;
     case 'flow-status':
     case 'flow-remove': return `flow:${event.id}`;
     case 'timer': return 'timer';
@@ -673,18 +813,50 @@ export function sanitizeClubState(raw: unknown): ClubRoundState | null {
     },
     pois: (Array.isArray(value.pois) ? value.pois : []).slice(-40).flatMap(poi => {
       if (!poi || typeof poi !== 'object' || !['pending', 'accepted', 'declined', 'withdrawn', 'expired'].includes(String(poi.status))) return [];
-      return [{ id: clean(poi.id, 60), fromSeatId: clean(poi.fromSeatId, 60), fromLabel: clean(poi.fromLabel, 60), toSegmentIndex: clamp(Math.round(Number(poi.toSegmentIndex) || 0), 0, 40), status: poi.status as PoiStatus, offeredAtMs: Math.max(0, Number(poi.offeredAtMs) || 0), resolvedAtMs: Number.isFinite(Number(poi.resolvedAtMs)) ? Number(poi.resolvedAtMs) : null }];
+      return [{
+        id: clean(poi.id, 60), fromSeatId: clean(poi.fromSeatId, 60), fromLabel: clean(poi.fromLabel, 60), toSegmentIndex: clamp(Math.round(Number(poi.toSegmentIndex) || 0), 0, 40),
+        status: poi.status as PoiStatus, offeredAtMs: Math.max(0, Number(poi.offeredAtMs) || 0),
+        resolvedAtMs: Number.isFinite(Number(poi.resolvedAtMs)) ? Number(poi.resolvedAtMs) : null,
+        ...(Number.isFinite(Number(poi.acceptedAtMs)) ? { acceptedAtMs: Math.max(0, Number(poi.acceptedAtMs)) } : {}),
+        ...(Number.isFinite(Number(poi.expiresAtMs)) ? { expiresAtMs: Math.max(0, Number(poi.expiresAtMs)) } : {}),
+      }];
     }).filter(poi => poi.id),
     flow: (Array.isArray(value.flow) ? value.flow : []).slice(0, 200).flatMap(node => {
       if (!node || typeof node !== 'object' || clean(node.claim, 400).length < 3) return [];
+      const confidence = Number(node.confidence);
       return [{
         id: clean(node.id, 60), side: ['proposition', 'opposition', 'neutral'].includes(String(node.side)) ? node.side as ClubSide : 'neutral',
         kind: ['argument', 'rebuttal', 'extension', 'poi', 'weighing'].includes(String(node.kind)) ? node.kind as ClubFlowNode['kind'] : 'argument',
         claim: clean(node.claim, 400), warrant: clean(node.warrant, 600), impact: clean(node.impact, 400),
         status: ['open', 'answered', 'dropped', 'extended'].includes(String(node.status)) ? node.status as ClubFlowNode['status'] : 'open',
         segmentIndex: clamp(Math.round(Number(node.segmentIndex) || 0), 0, 40), authorSeatId: clean(node.authorSeatId, 60), createdAtMs: Math.max(0, Number(node.createdAtMs) || 0),
+        ...(Number.isFinite(confidence) ? { confidence: clamp(confidence, 0, 1) } : {}),
+        ...(clean(node.sourceUnitId, 80) ? { sourceUnitId: clean(node.sourceUnitId, 80) } : {}),
+        ...(node.locked === true ? { locked: true } : {}),
       }];
     }).filter(node => node.id),
+    newMatterFlags: (Array.isArray(value.newMatterFlags) ? value.newMatterFlags : []).slice(-40).flatMap(flag => {
+      if (!flag || typeof flag !== 'object') return [];
+      const atMs = Number(flag.atMs);
+      const elapsedMs = Number(flag.elapsedMs);
+      if (!Number.isFinite(atMs) || !Number.isFinite(elapsedMs)) return [];
+      return [{
+        id: clean(flag.id, 80) || `nm-${Math.round(elapsedMs)}`,
+        segmentIndex: clamp(Math.round(Number(flag.segmentIndex) || 0), 0, 40),
+        atMs: Math.max(0, atMs),
+        elapsedMs: Math.max(0, elapsedMs),
+        taggedBySeatId: clean(flag.taggedBySeatId, 60),
+        note: clean(flag.note, 200),
+      }];
+    }),
+    flowEdges: (Array.isArray(value.flowEdges) ? value.flowEdges : []).slice(-400).flatMap(edge => {
+      if (!edge || typeof edge !== 'object') return [];
+      const from = clean(edge.from, 60);
+      const to = clean(edge.to, 60);
+      const kind = String(edge.kind);
+      if (!from || !to || from === to || !['supports', 'rebuts', 'weighs', 'concedes'].includes(kind)) return [];
+      return [{ id: clean(edge.id, 80) || `edge-${from}-${to}-${kind}`, from, to, kind: kind as ClubFlowEdgeKind }];
+    }),
     ballots: (Array.isArray(value.ballots) ? value.ballots : []).slice(-12).flatMap(ballot => {
       if (!ballot || typeof ballot !== 'object' || !['proposition', 'opposition', 'tie'].includes(String(ballot.winner))) return [];
       return [{

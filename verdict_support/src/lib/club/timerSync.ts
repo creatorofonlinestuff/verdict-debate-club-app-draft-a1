@@ -130,3 +130,48 @@ export function computeElapsedMs(anchor: TimerAnchor | null | undefined, monoton
     ? finite(anchor.elapsedAtAnchorMs) + Math.max(0, serverNowMs - finite(anchor.anchorServerMs))
     : finite(anchor.elapsedAtAnchorMs));
 }
+
+export type PoiWindowInput = {
+  anchor: TimerAnchor | null | undefined;
+  /** Seconds at the start of the speech where POIs are protected. */
+  protectedTimeSeconds?: number;
+  /** Seconds before the end where POIs close again. */
+  closeBeforeEndSeconds?: number;
+  poiAllowed?: boolean;
+  monotonicNowMs: number;
+  clockOffsetMs: number;
+};
+
+export type PoiWindow = {
+  open: boolean;
+  elapsedMs: number;
+  remainingMs: number;
+  opensInMs: number;
+  closesInMs: number;
+  reason: 'open' | 'not-allowed' | 'protected-start' | 'protected-end' | 'finished';
+};
+
+/**
+ * The single POI-window decision every client can make locally: same anchor,
+ * same monotonic clock mapping, same millisecond answer.
+ */
+export function poiWindow(input: PoiWindowInput): PoiWindow {
+  const elapsedMs = computeElapsedMs(input?.anchor, input?.monotonicNowMs ?? 0, input?.clockOffsetMs ?? 0);
+  const durationMs = Math.max(0, finite(input?.anchor?.maxSeconds) * 1000);
+  const protectedMs = Math.max(0, finite(input?.protectedTimeSeconds) * 1000);
+  const closeMs = Math.max(0, durationMs - Math.max(0, finite(input?.closeBeforeEndSeconds) * 1000));
+  const allowed = input?.poiAllowed !== false;
+  const opensInMs = Math.max(0, protectedMs - elapsedMs);
+  const closesInMs = Math.max(0, closeMs - elapsedMs);
+  if (!allowed) return { open: false, elapsedMs, remainingMs: Math.max(0, durationMs - elapsedMs), opensInMs, closesInMs, reason: 'not-allowed' };
+  if (elapsedMs < protectedMs) return { open: false, elapsedMs, remainingMs: Math.max(0, durationMs - elapsedMs), opensInMs, closesInMs, reason: 'protected-start' };
+  if (durationMs > 0 && elapsedMs >= closeMs) {
+    return { open: false, elapsedMs, remainingMs: Math.max(0, durationMs - elapsedMs), opensInMs: 0, closesInMs: 0, reason: elapsedMs >= durationMs ? 'finished' : 'protected-end' };
+  }
+  return { open: true, elapsedMs, remainingMs: Math.max(0, durationMs - elapsedMs), opensInMs: 0, closesInMs, reason: 'open' };
+}
+
+/** Convenience boolean wrapper around poiWindow. */
+export function isPoiOpen(input: PoiWindowInput): boolean {
+  return poiWindow(input).open;
+}

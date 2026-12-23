@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  computeElapsedMs, computeRemainingSeconds, displaySecond, elapsedWithMonotonic, estimateServerOffset, pauseTimer, rebase, remainingWithMonotonic,
+  computeElapsedMs, computeRemainingSeconds, displaySecond, elapsedWithMonotonic, estimateServerOffset, isPoiOpen, pauseTimer, poiWindow, rebase, remainingWithMonotonic,
   resumeTimer, serverTimeAt, startTimer,
 } from '../src/lib/club/timerSync.ts';
 
@@ -85,4 +85,23 @@ test('computeRemainingSeconds maps a skewed device clock onto the shared anchor'
   assert.equal(computeRemainingSeconds(undefined, 0, 0), 0);
   // A hostile anchor can never produce a negative countdown.
   assert.equal(computeRemainingSeconds({ ...anchor, elapsedAtAnchorMs: 999_999_999, running: false }, 0, 0), 0);
+});
+
+test('the POI window opens at 60.0s and closes at 360.0s on a seven-minute speech', () => {
+  const anchor = { anchorServerMs: SERVER, elapsedAtAnchorMs: 0, running: true, speakerId: 'seat-prop', maxSeconds: 420 };
+  const at = (elapsedMs: number) => poiWindow({ anchor, protectedTimeSeconds: 60, closeBeforeEndSeconds: 60, monotonicNowMs: elapsedMs, clockOffsetMs: SERVER });
+  assert.equal(at(59_900).open, false);
+  assert.equal(at(59_900).reason, 'protected-start');
+  assert.equal(at(60_000).open, true);
+  assert.equal(at(60_000).reason, 'open');
+  assert.equal(at(359_999).open, true);
+  assert.equal(at(360_000).open, false);
+  assert.equal(at(360_000).reason, 'protected-end');
+  assert.equal(at(420_000).reason, 'finished');
+  assert.equal(isPoiOpen({ anchor, protectedTimeSeconds: 60, closeBeforeEndSeconds: 60, monotonicNowMs: 120_000, clockOffsetMs: SERVER }), true);
+  // A format that takes no POIs is closed regardless of time.
+  assert.equal(isPoiOpen({ anchor, protectedTimeSeconds: 0, closeBeforeEndSeconds: 0, poiAllowed: false, monotonicNowMs: 120_000, clockOffsetMs: SERVER }), false);
+  // A paused clock keeps the window it had at the pause.
+  const paused = { ...anchor, elapsedAtAnchorMs: 100_000, running: false };
+  assert.equal(isPoiOpen({ anchor: paused, protectedTimeSeconds: 60, closeBeforeEndSeconds: 60, monotonicNowMs: 999_999, clockOffsetMs: SERVER }), true);
 });
