@@ -16,6 +16,12 @@ import { clubStatusLabel } from '../lib/club/statusLabels';
 import { digestHeartbeat, heartbeatMismatch } from '../lib/club/snapshotHeartbeat';
 import { computeElapsedMs, computeRemainingSeconds, estimateServerOffset, type ClockSample } from '../lib/club/timerSync';
 import { extractFlowUnits, type SpeechFlowUnit } from '../lib/speechToFlow';
+import {
+  createSeatNotesState, promoteSeatNoteToSharedFlow, selectNotesForSeat, upsertPrivateSeatNote,
+  type PrivateSeatNote, type SeatNotesStoreState,
+} from '../lib/debateMath/seatNotesSlice';
+import type { FlowUnitKind } from '../lib/debateMath/types';
+import { evaluateDebateRound, RUBRIC_PRESETS } from '../lib/debateMath/argumentGraphScoring';
 import { RfdDrawer } from './RfdDrawer';
 import { ClubTabulation } from './ClubTabulation';
 import { Badge } from './ui';
@@ -66,6 +72,15 @@ const flowCardOf = (node: ClubFlowNode): FlowCard => ({
   status: node.status, createdAt: new Date(node.createdAtMs || Date.now()).toISOString(),
 });
 
+const flowUnitKindOf = (kind: ClubFlowNode['kind']): FlowUnitKind =>
+  kind === 'rebuttal' ? 'rebuttal' : kind === 'weighing' ? 'weighing' : kind === 'poi' ? 'poi' : 'claim';
+
+const clubKindOf = (kind: FlowUnitKind): ClubFlowNode['kind'] =>
+  kind === 'rebuttal' ? 'rebuttal' : kind === 'weighing' ? 'weighing' : kind === 'poi' ? 'poi' : 'argument';
+
+type FlowRefineNode = { id: string; seatId: string; teamId: string; side: 'proposition' | 'opposition'; speechIndex: number; kind: FlowUnitKind; text: string; confidence: number };
+type FlowRefineEdge = { id: string; fromNodeId: string; toNodeId: string; kind: 'rebuts' | 'weighs_against' | 'concedes' | 'supports'; weight?: number };
+
 export function ClubRoom() {
   const initialCode = useRef(codeFromPath()).current;
   const [seat, setSeat] = useState<ClubSeat>(readSeat);
@@ -89,6 +104,9 @@ export function ClubRoom() {
   const [copied, setCopied] = useState(false);
   const [composer, setComposer] = useState({ claim: '', warrant: '', impact: '', side: 'proposition' as ClubFlowNode['side'], kind: 'argument' as ClubFlowNode['kind'] });
   const [speechDraft, setSpeechDraft] = useState('');
+  const [seatNotes, setSeatNotes] = useState<SeatNotesStoreState>(createSeatNotesState);
+  const [noteDraft, setNoteDraft] = useState<{ text: string; kind: FlowUnitKind }>({ text: '', kind: 'claim' });
+  const [aiRefineNote, setAiRefineNote] = useState('');
   const [ballot, setBallot] = useState<Ballot | null>(null);
   const [panelDrafts, setPanelDrafts] = useState<Record<string, ClubPanelBallot>>({});
   const [panelBlocked, setPanelBlocked] = useState('');
@@ -177,6 +195,20 @@ export function ClubRoom() {
   useEffect(() => {
     if (round) void saveOfflineRoom(round);
   }, [round]);
+
+  // Private seat notes are local-only: keyed by room, filtered by seat, and
+  // never written into the shared room state or a broadcast.
+  const notesStorageKey = round ? `verdict-club-notes:${round.roomCode}` : '';
+  useEffect(() => {
+    if (!notesStorageKey) return;
+    try {
+      const raw = localStorage.getItem(notesStorageKey);
+      const parsed = raw ? JSON.parse(raw) as Partial<SeatNotesStoreState> : null;
+      setSeatNotes(parsed && parsed.notesBySeatId && typeof parsed.notesBySeatId === 'object' ? { notesBySeatId: parsed.notesBySeatId } : createSeatNotesState());
+    } catch {
+      setSeatNotes(createSeatNotesState());
+    }
+  }, [notesStorageKey]);
 
   // Local-only diagnostics for the reconnection audit (channel counts, no payloads).
   useEffect(() => {
@@ -487,6 +519,27 @@ export function ClubRoom() {
   const anchoredRemainingMs = round?.timer.anchor ? computeRemainingSeconds(round.timer.anchor, monoNow, monoToServerOffsetMs) * 1000 : null;
   const anchoredElapsedMs = round?.timer.anchor ? computeElapsedMs(round.timer.anchor, monoNow, monoToServerOffsetMs) : null;
 
+  // Quantitative clash-survival projection over the same shared flow graph.
+  const adjudicationMath = useMemo(() => {
+    if (!round || !round.flow.length) return null;
+    const nodes = round.flow.map(node => ({
+      id: node.id, seatId: node.authorSeatId, teamId: node.side,
+      side: node.side === 'opposition' ? 'opposition' as const : 'proposition' as const,
+      speechIndex: node.segmentIndex,
+      kind: flowUnitKindOf(node.kind),
+      text: `${node.claim} ${node.warrant} ${node.impact}`.trim(),
+      confidence: node.confidence ?? 0.6,
+      isJudgeTaggedNewMatter: (round.newMatterFlags ?? []).some(flag => flag.segmentIndex === node.segmentIndex),
+      poiAccepted: (round.pois ?? []).some(poi => poi.status === 'accepted' && poi.toSegmentIndex === node.segmentIndex),
+    }));
+    const edges = (round.flowEdges ?? []).map(edge => ({
+      id: edge.id, fromNodeId: edge.from, toNodeId: edge.to,
+      kind: edge.kind === 'weighs' ? 'weighs_against' as const : edge.kind === 'concedes' ? 'concedes' as const : edge.kind === 'supports' ? 'supports' as const : 'rebuts' as const,
+      weight: 1,
+    }));
+    return evaluateDebateRound(nodes, edges, RUBRIC_PRESETS.bp);
+  }, [round]);
+
   function makeOperation(event: ClubEvent): ClubOperation {
     const current = roundRef.current;
     const seq = (current?.clientSeqs[seat.id] ?? 0) + 1;
@@ -671,6 +724,104 @@ export function ClubRoom() {
     setSpeechDraft('');
   }
 
+  function commitSeatNotes(next: SeatNotesStoreState): void {
+    setSeatNotes(next);
+    if (!notesStorageKey) return;
+    try { localStorage.setItem(notesStorageKey, JSON.stringify(next)); } catch { /* blocked */ }
+  }
+
+  function addSeatNote(): void {
+    if (!round || !mySeat || !noteDraft.text.trim()) return;
+    const note: PrivateSeatNote = {
+      noteId: `note-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      roomId: round.roomCode,
+      seatId: seat.id,
+      teamId: mySeat.side === 'opposition' ? 'opposition' : 'proposition',
+      side: mySeat.side === 'opposition' ? 'opposition' : 'proposition',
+      speechIndex: snapshot?.segmentIndex ?? 0,
+      draftKind: noteDraft.kind,
+      text: noteDraft.text,
+      updatedAtMs: Date.now(),
+    };
+    commitSeatNotes(upsertPrivateSeatNote(seatNotes, note));
+    setNoteDraft(current => ({ ...current, text: '' }));
+  }
+
+  function promoteSeatNote(noteId: string): void {
+    if (!round) return;
+    const minted = `flow-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const { nextState, sharedNode } = promoteSeatNoteToSharedFlow(seatNotes, seat.id, noteId, minted);
+    if (!sharedNode) return;
+    commitSeatNotes(nextState);
+    dispatch({
+      type: 'flow-node-upsert',
+      node: {
+        id: sharedNode.id, side: sharedNode.side,
+        kind: clubKindOf(sharedNode.kind),
+        claim: sharedNode.text,
+        warrant: sharedNode.kind === 'warrant' ? sharedNode.text : '',
+        impact: sharedNode.kind === 'impact' ? sharedNode.text : '',
+        status: 'open', segmentIndex: sharedNode.speechIndex, authorSeatId: seat.id,
+        createdAtMs: Date.now(), confidence: 1, sourceUnitId: noteId,
+      },
+    });
+  }
+
+  /**
+   * Optional bounded AI pass over the shared flow. The endpoint always returns
+   * a complete graph: on any failure it echoes the deterministic baseline, so a
+   * click can never lose a card.
+   */
+  async function refineFlowWithAi(): Promise<void> {
+    const current = roundRef.current;
+    if (!current) return;
+    const baselineNodes: FlowRefineNode[] = current.flow.map(node => ({
+      id: node.id,
+      seatId: node.authorSeatId,
+      teamId: node.side === 'neutral' ? 'neutral' : node.side,
+      side: node.side === 'opposition' ? 'opposition' : 'proposition',
+      speechIndex: node.segmentIndex,
+      kind: flowUnitKindOf(node.kind),
+      text: node.claim,
+      confidence: node.confidence ?? 0.5,
+    }));
+    const baselineEdges: FlowRefineEdge[] = (current.flowEdges ?? []).map(edge => ({
+      id: edge.id, fromNodeId: edge.from, toNodeId: edge.to,
+      kind: edge.kind === 'weighs' ? 'weighs_against' : edge.kind === 'supports' ? 'supports' : edge.kind === 'concedes' ? 'concedes' : 'rebuts',
+      weight: 1,
+    }));
+    setAiRefineNote('Refining…');
+    try {
+      const response = await fetch('/api/flow/refine', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ motion: current.motion, baselineNodes, baselineEdges }),
+        signal: AbortSignal.timeout(4000),
+      });
+      if (!response.ok) throw new Error('unavailable');
+      const result = await response.json() as { source?: string; provider?: string; nodes?: FlowRefineNode[]; edges?: FlowRefineEdge[] };
+      for (const node of result.nodes ?? []) {
+        dispatch({
+          type: 'flow-node-upsert',
+          node: {
+            id: node.id, side: node.side, kind: clubKindOf(node.kind), claim: node.text,
+            warrant: node.kind === 'warrant' ? node.text : '', impact: node.kind === 'impact' ? node.text : '',
+            status: 'open', segmentIndex: node.speechIndex, authorSeatId: node.seatId,
+            createdAtMs: Date.now(), confidence: node.confidence,
+          },
+        });
+      }
+      for (const edge of result.edges ?? []) {
+        dispatch({
+          type: 'flow-edge-link',
+          edge: { id: edge.id, from: edge.fromNodeId, to: edge.toNodeId, kind: edge.kind === 'weighs_against' ? 'weighs' : edge.kind },
+        });
+      }
+      setAiRefineNote(result.source === 'ai-refined' ? `Refined by ${result.provider ?? 'AI'}` : 'Kept the deterministic flow');
+    } catch {
+      setAiRefineNote('AI refinement is unavailable; the deterministic flow stays.');
+    }
+  }
+
   function generateBallot(): void {
     if (!round) return;
     const cards = round.flow.map(flowCardOf);
@@ -690,6 +841,7 @@ export function ClubRoom() {
 
   const canManage = Boolean(round && (round.hostSeatId === seat.id || mySeat?.role === 'chair' || mySeat?.role === 'wing'));
   const pendingPois = round?.pois.filter(poi => poi.status === 'pending') ?? [];
+  const myNotes = round ? selectNotesForSeat(seatNotes, round.roomCode, seat.id) : [];
   // Plain-English states only: transport and sync internals stay out of the UI.
   const transportLabel = clubStatusLabel({ online, status });
 
@@ -801,7 +953,26 @@ export function ClubRoom() {
               <details className="club-speech-flow">
                 <summary>Paste a speech → flow nodes</summary>
                 <label className="field">Transcript<textarea value={speechDraft} onChange={event => setSpeechDraft(event.target.value)} rows={4} maxLength={20_000} placeholder="[00:00] They said... Because... This means..." /></label>
-                <button type="button" className="button secondary" onClick={extractSpeech} disabled={!mySeat || mySeat.role === 'spectator' || speechDraft.trim().length < 12}>Extract flow nodes</button>
+                <div className="club-actions">
+                  <button type="button" className="button secondary" onClick={extractSpeech} disabled={!mySeat || mySeat.role === 'spectator' || speechDraft.trim().length < 12}>Extract flow nodes</button>
+                  <button type="button" className="button secondary" onClick={() => void refineFlowWithAi()} disabled={!online || !round.flow.length}>Refine with AI</button>
+                </div>
+                {aiRefineNote && <p className="club-note" role="status">{aiRefineNote}</p>}
+              </details>
+              <details className="club-private-notes">
+                <summary>Private notes · only you</summary>
+                <div className="club-composer-row">
+                  <label className="field">Note<textarea value={noteDraft.text} onChange={event => setNoteDraft(current => ({ ...current, text: event.target.value }))} rows={2} maxLength={600} placeholder="A rebuttal idea, a POI question, a whip extension…" /></label>
+                  <label className="field">Type<select value={noteDraft.kind} onChange={event => setNoteDraft(current => ({ ...current, kind: event.target.value as FlowUnitKind }))}><option value="claim">Claim</option><option value="warrant">Warrant</option><option value="impact">Impact</option><option value="rebuttal">Rebuttal</option><option value="weighing">Weighing</option><option value="poi">POI</option></select></label>
+                  <button type="button" className="button secondary" onClick={addSeatNote} disabled={!mySeat || !noteDraft.text.trim()}>Save note</button>
+                </div>
+                <ul className="club-poi-list">
+                  {myNotes.map(note => <li key={note.noteId}>
+                    <div><b>{note.draftKind}</b><small>{note.text.slice(0, 110)}</small></div>
+                    <div><button type="button" onClick={() => promoteSeatNote(note.noteId)} disabled={Boolean(note.promotedToNodeId)}>{note.promotedToNodeId ? 'Shared' : 'Promote to shared flow'}</button></div>
+                  </li>)}
+                  {!myNotes.length && <li className="empty">Prep, POI questions and whip extensions stay on this device until you promote them.</li>}
+                </ul>
               </details>
               <div className="club-composer">
                 <label className="field">Claim<input value={composer.claim} onChange={event => setComposer(current => ({ ...current, claim: event.target.value }))} maxLength={400} placeholder="One sentence" /></label>
@@ -827,6 +998,12 @@ export function ClubRoom() {
 
             <article className="club-block club-ballot">
               <header><span>JUDGE BALLOT</span><b>{round.ballots.length} released</b></header>
+              {adjudicationMath && <div className="club-note">
+                <b>Clash survival</b> · {adjudicationMath.speakerScorecards.length} speakers · {Object.values(adjudicationMath.nodeEvaluations).filter(entry => entry.isDropped).length} dropped
+                <ul className="club-poi-list">{adjudicationMath.speakerScorecards.slice(0, 4).map(card => <li key={card.seatId}>
+                  <div><b>{card.seatId.slice(0, 8)}</b><small>{card.total} pts · clash {card.clashAndWeighing} · novelty {card.averageNovelty}</small></div>
+                </li>)}</ul>
+              </div>}
               {isChair && <button type="button" className="button primary full" onClick={generateBallot} disabled={!round.flow.length}>Generate &amp; release chair RFD</button>}
               {isPanel && !isChair && <button type="button" className="button primary full" onClick={submitPanelBallot} disabled={!round.flow.length}>Submit private ballot to panel</button>}
               {!isPanel && <p className="club-note">Ballots are sealed until the chair releases them. Wing drafts never reach this room feed.</p>}

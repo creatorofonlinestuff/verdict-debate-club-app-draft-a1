@@ -82,6 +82,7 @@ const ROUTES: { name: string; method: string; pattern: RegExp; params: string[] 
   { name: 'engines-ballot', method: 'POST', pattern: /^\/api\/engines\/ballot$/, params: [] },
   { name: 'coach-status', method: 'GET', pattern: /^\/api\/coach\/status$/, params: [] },
   { name: 'coach', method: 'POST', pattern: /^\/api\/coach$/, params: [] },
+  { name: 'flow-refine', method: 'POST', pattern: /^\/api\/flow\/refine$/, params: [] },
   { name: 'debate-coach', method: 'POST', pattern: /^\/api\/debate-coach$/, params: [] },
   { name: 'motion-generate', method: 'POST', pattern: /^\/api\/motion\/generate$/, params: [] },
   { name: 'debate-grade', method: 'POST', pattern: /^\/api\/debate\/grade$/, params: [] },

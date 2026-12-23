@@ -61,6 +61,15 @@ test('a pasted speech becomes synced flow nodes while protected time keeps POIs 
   const claims = await prop.locator('.club-flow-card b').allTextContents();
   expect(new Set(claims).size).toBe(claims.length);
 
+  // Private notes stay on the author's seat; promotion is the only way out.
+  await prop.getByText('Private notes · only you').click();
+  await prop.getByRole('textbox', { name: 'Note' }).fill('Private POI: who funds the devices?');
+  await prop.getByRole('button', { name: 'Save note' }).click();
+  await expect(prop.locator('.club-private-notes')).toContainText('Private POI: who funds the devices?');
+  expect(await chair.locator('.club-private-notes').evaluate(element => element.textContent ?? '')).not.toContain('Private POI: who funds the devices?');
+  await prop.getByRole('button', { name: 'Promote to shared flow' }).click();
+  await expect.poll(async () => chair.locator('.club-flow-card').filter({ hasText: 'Private POI: who funds the devices?' }).count(), { timeout: 20_000 }).toBe(1);
+
   expect(errors).toEqual([]);
   await prop.close();
   await chair.close();
