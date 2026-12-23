@@ -452,7 +452,7 @@ export function ClubRoom() {
     <header className="club-header">
       <a className="club-brand" href="/"><span className="mini-glyph">V</span><span>Verdict <small>CLUB ROOM</small></span></a>
       <div className="club-header-actions">
-        {round && <button type="button" className="club-code" onClick={copyCode} aria-label={`Copy room code ${round.roomCode}`}>{round.roomCode}<small>{copied ? 'copied' : 'copy'}</small></button>}
+        {round && <button type="button" className="club-code" onClick={copyCode} aria-label={`${round.roomCode} ${copied ? 'copied' : 'copy'} room code`}>{round.roomCode}{' '}<small>{copied ? 'copied' : 'copy'}</small></button>}
         <Badge tone={status === 'connected' ? 'success' : status === 'connecting' ? 'warning' : 'danger'}>{transportLabel}</Badge>
         <span className="club-presence" title="Participants visible in this room">● {supabase && session ? presence : round?.participants.length ?? 1}</span>
         <a className="button secondary" href="/">Home</a>
