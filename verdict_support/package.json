@@ -15,6 +15,8 @@
     "typecheck:api": "tsc --noEmit --strict --target es2022 --module esnext --moduleResolution bundler --lib es2022,dom --skipLibCheck --types node api/_lib/core.ts api/_lib/supabase.ts api/_lib/engines.ts api/_lib/ai.ts api/_lib/grading.ts api/_lib/routes.ts \"api/index.ts\"",
     "preview": "node server.mjs",
     "verify:prod": "npm run lint && npm run typecheck:api && npm test && npm run build && node scripts/verify-dist.mjs && playwright test",
+    "db:bundle": "node scripts/build-sql-bundle.mjs",
+    "db:preflight": "tsx scripts/db-preflight.ts",
     "test:e2e": "playwright test",
     "test:live": "tsx --test tests/live-rls.test.ts",
     "test:chaos": "playwright test e2e/club-realtime-chaos.spec.ts --project=desktop-light",

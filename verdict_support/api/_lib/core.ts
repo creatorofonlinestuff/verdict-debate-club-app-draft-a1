@@ -76,6 +76,7 @@ const ROUTES: { name: string; method: string; pattern: RegExp; params: string[] 
   { name: 'guest-start', method: 'POST', pattern: /^\/api\/guest\/start$/, params: [] },
   { name: 'auth-test-session', method: 'POST', pattern: /^\/api\/auth\/test-session$/, params: [] },
   { name: 'tests-cleanup', method: 'POST', pattern: /^\/api\/tests\/cleanup$/, params: [] },
+  { name: 'club-round-ops', method: 'GET', pattern: /^\/api\/club\/rounds\/([0-9a-fA-F-]{36})\/ops$/, params: ['roundId'] },
   { name: 'appeal', method: 'POST', pattern: /^\/api\/appeal$/, params: [] },
   { name: 'engines-fingerprint', method: 'POST', pattern: /^\/api\/engines\/fingerprint$/, params: [] },
   { name: 'engines-ballot', method: 'POST', pattern: /^\/api\/engines\/ballot$/, params: [] },

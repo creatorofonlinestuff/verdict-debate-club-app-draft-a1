@@ -274,6 +274,40 @@ async function testCleanup(response: ApiResponse, request: ApiRequest, env: Env)
   json(response, 200, { removed: true, roundId });
 }
 
+/**
+ * Ordered catch-up window for one round. RLS decides visibility: a spectator
+ * can read, an outsider gets zero rows, and an anonymous caller gets 401.
+ */
+async function clubRoundOps(response: ApiResponse, request: ApiRequest, env: Env, roundId: string): Promise<void> {
+  const config = readCloudConfig(env);
+  if (!config) { errorJson(response, 503, 'The database is not configured on this deployment yet.'); return; }
+  const token = bearerToken(request);
+  if (!token) { errorJson(response, 401, 'Sign in to read the round log.'); return; }
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(roundId)) { errorJson(response, 400, 'A valid round id is required.'); return; }
+  if (!limitRequest(`club-ops:${clientIp(request)}`, 120, 60_000)) { errorJson(response, 429, 'Too many catch-up requests.'); return; }
+  const query = new URL(String(request.url ?? '/'), 'https://verdict.local').searchParams;
+  const afterSeq = Math.max(0, Math.floor(Number(query.get('afterSeq')) || 0));
+  const limit = Math.max(1, Math.min(200, Math.floor(Number(query.get('limit')) || 200)));
+  const { data, error } = await userClient(config, token)
+    .from('club_round_ops')
+    .select('op_id, round_id, seq, actor_user_id, op_type, payload, created_at')
+    .eq('round_id', roundId)
+    .gt('seq', afterSeq)
+    .order('seq', { ascending: true })
+    .limit(limit);
+  if (error) { errorJson(response, 502, 'The round log could not be read.'); return; }
+  const ops = (Array.isArray(data) ? data : []).map(row => ({
+    opId: String(row.op_id ?? ''),
+    roundId: String(row.round_id ?? ''),
+    seq: Number(row.seq) || 0,
+    actor: String(row.actor_user_id ?? ''),
+    type: String(row.op_type ?? ''),
+    payload: row.payload ?? {},
+    createdAt: String(row.created_at ?? ''),
+  }));
+  json(response, 200, { ops, hasMore: ops.length === limit, lastSeq: ops.at(-1)?.seq ?? afterSeq });
+}
+
 async function guestStart(response: ApiResponse, request: ApiRequest, env: Env): Promise<void> {
   const config = requireCloud(response, env);
   if (!config) return;
@@ -842,6 +876,7 @@ export async function handleRequest(request: ApiRequest, response: ApiResponse, 
     case 'guest-start': return guestStart(response, request, env);
     case 'auth-test-session': return authTestSession(response, request, env);
     case 'tests-cleanup': return testCleanup(response, request, env);
+    case 'club-round-ops': return clubRoundOps(response, request, env, match.params.roundId);
     case 'appeal': return appeal(response, request, env);
     case 'engines-fingerprint': return enginesFingerprint(response, request, env);
     case 'engines-ballot': return enginesBallot(response, request, env);

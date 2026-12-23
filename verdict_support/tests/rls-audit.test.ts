@@ -13,6 +13,7 @@ const sql = readFileSync(path.resolve(here, '../supabase/migrations/202612220001
 const security = readFileSync(path.resolve(here, '../supabase/migrations/202612230002_club_security_and_ballot_sealing.sql'), 'utf8');
 const hardening = readFileSync(path.resolve(here, '../supabase/migrations/202612230003_ledger_and_teardown_hardening.sql'), 'utf8');
 const realtimeAuth = readFileSync(path.resolve(here, '../supabase/migrations/202612230004_realtime_panel_authorization.sql'), 'utf8');
+const opLog = readFileSync(path.resolve(here, '../supabase/migrations/202612230005_round_op_log.sql'), 'utf8');
 
 test('access helpers are security definer with a pinned search path', () => {
   for (const name of ['is_club_member', 'is_club_admin', 'can_view_round', 'can_manage_round', 'is_round_judge', 'is_round_speaker', 'can_contribute_round']) {
@@ -157,4 +158,16 @@ test('the judge panel channel is private and authorized by round seats', () => {
   assert.match(realtimeAuth, /public\.is_round_chair\(public\.club_panel_round\(realtime\.topic\(\)\)\)/);
   // No anonymous policy: a rogue client with only the room code gets nothing.
   assert.doesNotMatch(realtimeAuth, /to anon/);
+});
+
+test('the round operation log is participant-scoped and append-only', () => {
+  assert.match(opLog, /create table if not exists public\.club_round_ops/);
+  assert.match(opLog, /seq bigint generated always as identity/);
+  assert.match(opLog, /alter table public\.club_round_ops enable row level security/);
+  assert.match(opLog, /create policy "Round viewers read op log"[\s\S]{0,220}public\.can_view_round\(round_id\)/);
+  assert.match(opLog, /create policy "Seated participants append op log"[\s\S]{0,320}actor_user_id = auth\.uid\(\)/);
+  assert.match(opLog, /public\.is_round_judge\(round_id\)[\s\S]{0,180}public\.is_round_speaker\(round_id\)[\s\S]{0,180}public\.is_round_chair\(round_id\)/);
+  assert.doesNotMatch(opLog, /create policy[^;]*for (update|delete)/i, 'no client may rewrite history');
+  assert.match(opLog, /create trigger club_round_ops_append_only[\s\S]{0,140}protect_round_op_log/);
+  assert.match(opLog, /if not public\.is_service_role\(\) then\s+raise exception/);
 });
