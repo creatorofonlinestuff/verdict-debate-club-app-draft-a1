@@ -16,6 +16,8 @@
     "preview": "node server.mjs",
     "verify:prod": "npm run lint && npm run typecheck:api && npm test && npm run build && node scripts/verify-dist.mjs && playwright test",
     "test:e2e": "playwright test",
+    "test:live": "tsx --test tests/live-rls.test.ts",
+    "test:chaos": "playwright test e2e/club-realtime-chaos.spec.ts --project=desktop-light",
     "test": "tsx --test tests/*.test.ts",
     "oauth:google": "tsx scripts/enable-google-oauth.ts",
     "mobile:sync": "npm run build && cap sync",
