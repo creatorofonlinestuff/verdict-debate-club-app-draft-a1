@@ -4,7 +4,7 @@ import {
   CLUB_SCHEMA, applyClubOperation, clubTimerSnapshot, consumeRateLimit, createClubRound, createLocalClubTransport,
   createRoomCode, createSeat, createSupabaseClubTransport, drainClubEvents, drainClubOperations, isRoomExpired,
   loadClubRound, normalizeRoomCode, parsePanelMessage, pruneExpiredRooms, queueClubEvent, queueClubOperation,
-  preferSnapshot, realtimeChannelStats, reconnectDelay, redactClubStateFor, reduceClubEvent, roomCapacity, sanitizeClubState, saveClubRound, shouldAnswerSnapshot, timerElapsed,
+  acknowledgeInflightOperations, addInflightOperation, mergeInflightIntoSnapshot, preferSnapshot, readInflightOperations, realtimeChannelStats, reconnectDelay, redactClubStateFor, reduceClubEvent, roomCapacity, sanitizeClubState, saveClubRound, timerElapsed,
   type ClubEvent, type ClubMessage, type ClubOperation, type ClubPanelBallot, type ClubRoundState,
 } from '../src/lib/liveClub.ts';
 import { ResilientStorage, type StorageLike } from '../src/lib/resilientStorage.ts';
@@ -323,6 +323,62 @@ test('a panel without a database round fails closed instead of using a public to
   transport.close();
 });
 
+test('sent operations stay in flight until an ACK releases them', () => {
+  const storage = memoryStorage();
+  const op = operation({ opId: 'op-inflight' });
+  addInflightOperation('ABC234', op, storage);
+  addInflightOperation('ABC234', op, storage);
+  assert.equal(readInflightOperations('ABC234', storage).length, 1, 'the same opId is retained once');
+  const dropped = acknowledgeInflightOperations('ABC234', ['op-inflight', 'unknown'], storage);
+  assert.deepEqual(dropped.map(entry => entry.opId), ['op-inflight']);
+  assert.deepEqual(readInflightOperations('ABC234', storage), []);
+});
+
+test('adopting a snapshot re-applies unacknowledged ops instead of losing them', () => {
+  let snapshot = round();
+  const first = applyClubOperation(snapshot, operation({ opId: 'op-1', seq: 1, event: { type: 'motion', motion: 'Already on the server' } }));
+  assert.equal(first.applied, true);
+  snapshot = first.state;
+  const pending = operation({ opId: 'op-2', seq: 2, lamport: 3, event: { type: 'motion', motion: 'In flight' } });
+  const stale = operation({ opId: 'op-stale', seq: 1, lamport: 1, event: { type: 'motion', motion: 'Superseded' } });
+  const merged = mergeInflightIntoSnapshot(snapshot, [pending, operation({ opId: 'op-1', seq: 1 }), stale]);
+  assert.equal(merged.state.motion, 'In flight');
+  assert.ok(merged.state.seenOps.includes('op-2'));
+  assert.ok(merged.acknowledged.includes('op-1'));
+  assert.ok(merged.acknowledged.includes('op-stale'));
+  assert.equal(merged.acknowledged.includes('op-2'), false);
+  assert.equal(applyClubOperation(merged.state, pending).reason, 'duplicate', 'the merge is idempotent');
+});
+
+test('ack frames are bounded, validated and delivered', () => {
+  const handlers: Record<string, ((payload: unknown) => void)[]> = {};
+  const makeChannel = () => {
+    const channel = {
+      on(_type: string, filter: Record<string, unknown>, callback: (payload: unknown) => void) { (handlers[`club-room:ACK001:${String(filter.event)}`] ??= []).push(callback); return channel; },
+      subscribe(callback?: (status: string) => void) { callback?.('SUBSCRIBED'); return channel; },
+      send() { return Promise.resolve(); },
+      unsubscribe() { return Promise.resolve(); },
+      presenceState() { return {}; },
+      track() { return Promise.resolve(); },
+    };
+    return channel;
+  };
+  const messages: ClubMessage[] = [];
+  const transport = createSupabaseClubTransport({ channel: makeChannel }, 'ACK001', message => messages.push(message), () => {}, 'seat-host');
+  const deliver = (opIds: unknown) => handlers['club-room:ACK001:club-message']?.[0]?.({ payload: { schema: CLUB_SCHEMA, roomCode: 'ACK001', senderId: 'seat-wing', kind: 'ack', opIds, sentAtMs: 1 } });
+  deliver(['op-9']);
+  deliver(Array.from({ length: 100 }, (_, index) => `op-${index}`));
+  deliver([]);
+  deliver(['x'.repeat(200), 42]);
+  assert.equal(messages.length, 2, 'an empty or invalid ack is dropped');
+  assert.deepEqual(messages[0].kind === 'ack' ? messages[0].opIds : [], ['op-9']);
+  assert.equal(messages[1].kind === 'ack' ? messages[1].opIds.length : 0, 50, 'opIds are capped');
+  handlers['club-room:ACK001:club-message']?.[0]?.({ payload: { schema: CLUB_SCHEMA, roomCode: 'ACK001', senderId: 'seat-wing', kind: 'sync-request', reason: 'reconnect', sentAtMs: 2 } });
+  assert.equal(messages[2].kind, 'sync-request');
+  assert.equal(messages[2].kind === 'sync-request' ? messages[2].reason : '', 'reconnect');
+  transport.close();
+});
+
 test('snapshot precedence never lets a cold fork replace a real room', () => {
   const base = round();
   const hostId = base.hostSeatId;
@@ -336,12 +392,37 @@ test('snapshot precedence never lets a cold fork replace a real room', () => {
   assert.equal(preferSnapshot(crowded, older), false);
   // Equal revision and field: the fresher snapshot wins.
   assert.equal(preferSnapshot(older, { ...older, updatedAtMs: older.updatedAtMs + 1 }), true);
-  // Only the canonical host answers an older fork, and only while it disagrees.
-  const fork = { ...base, revision: 0, hostSeatId: 'seat-wing' };
-  assert.equal(shouldAnswerSnapshot(base, fork, hostId), true);
-  assert.equal(shouldAnswerSnapshot(base, fork, 'seat-wing'), false);
-  assert.equal(shouldAnswerSnapshot(base, { ...fork, hostSeatId: hostId }, hostId), false);
-  assert.equal(shouldAnswerSnapshot(fork, base, 'seat-wing'), false, 'the fork adopts the real room instead of answering');
+  // A provisional cold join has no host and always yields to a real room.
+  const fork = { ...base, revision: 0, hostSeatId: '' };
+  assert.equal(preferSnapshot(fork, { ...base, hostSeatId: hostId }), true);
+  assert.equal(preferSnapshot({ ...base, hostSeatId: hostId }, fork), false);
+});
+
+test('a dead Supabase channel is replaced with bounded backoff and no registry leak', async () => {
+  const statuses: ((status: string) => void)[] = [];
+  let created = 0;
+  const makeChannel = () => {
+    created += 1;
+    const channel = {
+      on() { return channel; },
+      subscribe(callback?: (status: string) => void) { if (callback) statuses.push(callback); return channel; },
+      send() { return Promise.resolve(); },
+      unsubscribe() { return Promise.resolve(); },
+      presenceState() { return {}; },
+      track() { return Promise.resolve(); },
+    };
+    return channel;
+  };
+  const before = realtimeChannelStats().active;
+  const transport = createSupabaseClubTransport({ channel: makeChannel }, 'DROP01', () => {}, () => {}, 'seat-1');
+  assert.equal(created, 1);
+  statuses[0]('CHANNEL_ERROR');
+  await new Promise(resolve => setTimeout(resolve, 1_000));
+  assert.ok(created >= 2, 'the dead channel is replaced');
+  assert.equal(realtimeChannelStats().active, before + 1, 'the registry is keyed by topic, not by socket');
+  statuses.at(-1)?.('SUBSCRIBED');
+  transport.close();
+  assert.equal(realtimeChannelStats().active, before);
 });
 
 test('closing a transport removes every channel it registered', () => {

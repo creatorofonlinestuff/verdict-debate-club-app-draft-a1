@@ -5,11 +5,12 @@ import type { FlowCard } from '../lib/flow';
 import {
   CLUB_ROLES, CLUB_SCHEMA, applyClubOperation, clubTimerSnapshot, consumeRateLimit, createClubRound,
   createLocalClubTransport, createRoomCode, createSeat, createSupabaseClubTransport, drainClubOperations,
-  loadClubRound, normalizeRoomCode, preferSnapshot, pruneExpiredRooms, queueClubOperation, realtimeChannelStats, reduceClubEvent, saveClubRound, shouldAnswerSnapshot,
+  acknowledgeInflightOperations, addInflightOperation, loadClubRound, mergeInflightIntoSnapshot, normalizeRoomCode, preferSnapshot, pruneExpiredRooms, queueClubOperation, readInflightOperations, realtimeChannelStats, reduceClubEvent, saveClubRound,
   type ClubEvent, type ClubFlowNode, type ClubFormatId, type ClubMessage, type ClubOperation,
   type ClubPanelBallot, type ClubPanelMessage, type ClubRole, type ClubRoundState, type ClubSeat, type ClubTransport,
   type ClubTransportStatus,
 } from '../lib/liveClub';
+import { onOutboxFlush } from '../lib/offline/swRegister';
 import { RfdDrawer } from './RfdDrawer';
 import { ClubTabulation } from './ClubTabulation';
 import { Badge } from './ui';
@@ -121,20 +122,42 @@ export function ClubRoom() {
       if (message.senderId === seat.id) return;
       const current = roundRef.current;
       if (!current) return;
-      if (message.kind === 'snapshot') {
-        if (preferSnapshot(current, message.state)) {
-          roundRef.current = message.state;
-          setRound(message.state);
-          saveClubRound(message.state);
-        } else if (shouldAnswerSnapshot(current, message.state, seat.id)) {
-          // A cold joiner announced an older fork: answer with the canonical room.
+      if (message.kind === 'ack') {
+        acknowledgeInflightOperations(current.roomCode, message.opIds);
+        return;
+      }
+      if (message.kind === 'sync-request') {
+        // Only the canonical host answers; the requester adopts the reply.
+        if (current.hostSeatId === seat.id) {
           transportRef.current?.send({ schema: CLUB_SCHEMA, roomCode: current.roomCode, senderId: seat.id, kind: 'snapshot', state: current, sentAtMs: Date.now() });
+        }
+        return;
+      }
+      if (message.kind === 'snapshot') {
+        // The canonical host is authoritative even when a client's local
+        // revision counter is higher: revisions are per-client, not global.
+        const fromKnownHost = message.senderId === message.state.hostSeatId
+          && message.senderId !== seat.id
+          && (!current.hostSeatId || current.hostSeatId === message.state.hostSeatId);
+        if (fromKnownHost || preferSnapshot(current, message.state)) {
+          // Never lose an operation we already sent: merge the unacknowledged
+          // ones back into the authoritative snapshot, then release the ACKed.
+          const merged = mergeInflightIntoSnapshot(message.state, readInflightOperations(message.state.roomCode));
+          acknowledgeInflightOperations(merged.state.roomCode, merged.acknowledged);
+          roundRef.current = merged.state;
+          setRound(merged.state);
+          saveClubRound(merged.state);
         }
         return;
       }
       if (message.kind === 'operation') {
         const result = applyClubOperation(current, message.operation);
+        // Duplicate and superseded operations are still acknowledged: the
+        // sender must stop retrying them.
+        if (!result.applied && result.reason !== 'duplicate' && result.reason !== 'stale-seq') return;
+        transportRef.current?.send({ schema: CLUB_SCHEMA, roomCode: current.roomCode, senderId: seat.id, kind: 'ack', opIds: [message.operation.opId], sentAtMs: Date.now() });
         if (!result.applied) return;
+        acknowledgeInflightOperations(result.state.roomCode, result.state.seenOps);
         roundRef.current = result.state;
         setRound(result.state);
         saveClubRound(result.state);
@@ -143,13 +166,26 @@ export function ClubRoom() {
       // Legacy event frame (older clients): still validated by the reducer.
       const next = reduceClubEvent(current, message.event, message.senderId);
       if (next === current) return;
+      acknowledgeInflightOperations(next.roomCode, next.seenOps);
       roundRef.current = next;
       setRound(next);
       saveClubRound(next);
     };
+    let wasDisconnected = false;
     const onStatus = (next: ClubTransportStatus, count?: number) => {
       setStatus(next);
       if (count !== undefined) setPresence(Math.max(1, count));
+      if (next !== 'connected') { wasDisconnected = true; return; }
+      // Reconnect: resend unacknowledged ops, then announce our snapshot so
+      // the host can answer with anything we missed while offline.
+      if (!wasDisconnected) return;
+      wasDisconnected = false;
+      const current = roundRef.current;
+      const active = transportRef.current;
+      if (!current || !active) return;
+      const envelope = { schema: CLUB_SCHEMA, roomCode: current.roomCode, senderId: seat.id, sentAtMs: Date.now() };
+      for (const operation of readInflightOperations(current.roomCode)) active.send({ ...envelope, kind: 'operation', operation });
+      active.send({ ...envelope, kind: 'sync-request', reason: 'reconnect' });
     };
     const transport = supabase && session
       ? createSupabaseClubTransport(supabase as unknown as Parameters<typeof createSupabaseClubTransport>[0], roomCode, handle, onStatus, seat.id, { panel: isPanel, onPanel: receivePanelBallot, onPanelBlocked: setPanelBlocked })
@@ -166,8 +202,12 @@ export function ClubRoom() {
     }
     transport.send({ ...envelope, kind: 'operation', operation: joinOp });
     transport.send({ ...envelope, kind: 'snapshot', state: joined.applied ? joined.state : round });
+    transport.send({ ...envelope, kind: 'sync-request', reason: 'join' });
+    // A reload may have left unacknowledged operations behind: retry them now.
+    for (const operation of readInflightOperations(roomCode)) transport.send({ ...envelope, kind: 'operation', operation, sentAtMs: Date.now() });
     void drainClubOperations(async (operation, code) => {
       if (code !== roomCode) return false;
+      addInflightOperation(code, operation);
       transport.send({ ...envelope, kind: 'operation', operation, sentAtMs: Date.now() });
       return true;
     });
@@ -181,10 +221,77 @@ export function ClubRoom() {
     if (status !== 'connected' || !current || !transport) return;
     void drainClubOperations(async (operation, code) => {
       if (code !== current.roomCode) return false;
+      addInflightOperation(code, operation);
       transport.send({ schema: CLUB_SCHEMA, roomCode: code, kind: 'operation', senderId: seat.id, operation, sentAtMs: Date.now() });
       return true;
     });
   }, [status, seat.id]);
+
+  // A short partition may not surface as a Realtime status change, so the
+  // browser's own recovery signals also request a catch-up snapshot.
+  useEffect(() => {
+    const requestSync = () => {
+      const current = roundRef.current;
+      const transport = transportRef.current;
+      if (!current || !transport) return;
+      transport.send({ schema: CLUB_SCHEMA, roomCode: current.roomCode, senderId: seat.id, kind: 'sync-request', reason: 'online', sentAtMs: Date.now() });
+    };
+    const onVisible = () => { if (document.visibilityState === 'visible') requestSync(); };
+    window.addEventListener('online', requestSync);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.removeEventListener('online', requestSync);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [seat.id]);
+
+  // The host is the reconciliation source: a periodic snapshot heals clients
+  // that silently stopped receiving frames, without trusting their clocks.
+  useEffect(() => {
+    if (status !== 'connected' || !round || round.hostSeatId !== seat.id) return;
+    const id = window.setInterval(() => {
+      const current = roundRef.current;
+      const transport = transportRef.current;
+      if (!current || !transport) return;
+      transport.send({ schema: CLUB_SCHEMA, roomCode: current.roomCode, senderId: seat.id, kind: 'snapshot', state: current, sentAtMs: Date.now() });
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [status, round?.hostSeatId, seat.id]);
+
+  // Retry unacknowledged operations until a snapshot or a peer ACKs them.
+  // Duplicates are harmless: the reducer dedupes by opId.
+  useEffect(() => {
+    if (status !== 'connected') return;
+    const id = window.setInterval(() => {
+      const current = roundRef.current;
+      const transport = transportRef.current;
+      if (!current || !transport) return;
+      for (const operation of readInflightOperations(current.roomCode)) {
+        transport.send({ schema: CLUB_SCHEMA, roomCode: current.roomCode, senderId: seat.id, kind: 'operation', operation, sentAtMs: Date.now() });
+      }
+      // Reconciliation heartbeat: a lost frame or a silent partition is
+      // repaired by the host's snapshot within one tick.
+      transport.send({ schema: CLUB_SCHEMA, roomCode: current.roomCode, senderId: seat.id, kind: 'sync-request', reason: 'reconcile', sentAtMs: Date.now() });
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [status, seat.id]);
+
+  // A service-worker sync wake-up flushes the outbox and retries in-flight ops
+  // without waiting for the next reconnect.
+  useEffect(() => onOutboxFlush(() => {
+    const current = roundRef.current;
+    const transport = transportRef.current;
+    if (!current || !transport) return;
+    void drainClubOperations(async (operation, code) => {
+      if (code !== current.roomCode) return false;
+      addInflightOperation(code, operation);
+      transport.send({ schema: CLUB_SCHEMA, roomCode: code, senderId: seat.id, kind: 'operation', operation, sentAtMs: Date.now() });
+      return true;
+    });
+    for (const operation of readInflightOperations(current.roomCode)) {
+      transport.send({ schema: CLUB_SCHEMA, roomCode: current.roomCode, senderId: seat.id, kind: 'operation', operation, sentAtMs: Date.now() });
+    }
+  }), [seat.id]);
 
   const snapshot = useMemo(() => round ? clubTimerSnapshot(round, now) : null, [round, now]);
 

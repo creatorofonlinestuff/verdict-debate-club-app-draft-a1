@@ -7,6 +7,7 @@
 
 import { getFormatConfig } from './timers';
 import { ResilientStorage, type StorageLike } from './resilientStorage';
+import { acknowledgeOutbox } from './club/resyncProtocol';
 
 export const CLUB_SCHEMA = 1;
 export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -150,7 +151,9 @@ export type ClubEvent =
 export type ClubMessage =
   | { schema: number; roomCode: string; kind: 'event'; senderId: string; event: ClubEvent; sentAtMs: number }
   | { schema: number; roomCode: string; kind: 'operation'; senderId: string; operation: ClubOperation; sentAtMs: number }
-  | { schema: number; roomCode: string; kind: 'snapshot'; senderId: string; state: ClubRoundState; sentAtMs: number };
+  | { schema: number; roomCode: string; kind: 'snapshot'; senderId: string; state: ClubRoundState; sentAtMs: number }
+  | { schema: number; roomCode: string; kind: 'ack'; senderId: string; opIds: string[]; sentAtMs: number }
+  | { schema: number; roomCode: string; kind: 'sync-request'; senderId: string; reason: string; sentAtMs: number };
 
 const clean = (value: unknown, max: number): string => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(max, value));
@@ -658,6 +661,65 @@ export async function drainClubOperations(send: (operation: ClubOperation, roomC
   return { sent: result.sent, failed: result.failed, remaining: result.remaining };
 }
 
+// ---- In-flight operations (ACK retention) -----------------------------------
+// The outbox deletes a task as soon as the socket accepts it. That is not a
+// proof of delivery: a receiver can miss the broadcast forever. Sent
+// operations therefore stay in a bounded in-flight list until a snapshot's
+// seenOps (a cumulative ACK) or a stale-seq rejection releases them.
+
+const INFLIGHT_LIMIT = 200;
+const inflightKey = (code: string) => `inflight:${code}`;
+
+const isOperation = (value: unknown): value is ClubOperation => {
+  const entry = value as Partial<ClubOperation> | null;
+  return Boolean(entry) && typeof entry?.opId === 'string' && typeof entry?.clientId === 'string'
+    && Number.isFinite(entry?.seq) && Number.isFinite(entry?.lamport) && Boolean(entry?.event);
+};
+
+export function readInflightOperations(roomCode: string, storageOverride?: StorageLike | null): ClubOperation[] {
+  const code = normalizeRoomCode(roomCode);
+  if (!code) return [];
+  const saved = clubStorage(storageOverride).read<unknown>(inflightKey(code), []).data;
+  return Array.isArray(saved) ? saved.filter(isOperation).slice(-INFLIGHT_LIMIT) : [];
+}
+
+/** Retain a sent operation until it is acknowledged; duplicate opIds are ignored. */
+export function addInflightOperation(roomCode: string, operation: ClubOperation, storageOverride?: StorageLike | null): void {
+  const code = normalizeRoomCode(roomCode);
+  if (!code || !isOperation(operation)) return;
+  const current = readInflightOperations(code, storageOverride);
+  if (current.some(entry => entry.opId === operation.opId)) return;
+  clubStorage(storageOverride).write(inflightKey(code), [...current, operation].slice(-INFLIGHT_LIMIT));
+}
+
+/** Drop acknowledged operations; returns the ones that were released. */
+export function acknowledgeInflightOperations(roomCode: string, acknowledged: Iterable<string>, storageOverride?: StorageLike | null): ClubOperation[] {
+  const code = normalizeRoomCode(roomCode);
+  if (!code) return [];
+  const { keep, drop } = acknowledgeOutbox(readInflightOperations(code, storageOverride), acknowledged);
+  if (drop.length) clubStorage(storageOverride).write(inflightKey(code), keep);
+  return drop;
+}
+
+/**
+ * Merge an authoritative snapshot with unacknowledged local operations.
+ *
+ * A snapshot can be newer than our local state yet older than an operation we
+ * already sent. Re-applying the in-flight op keeps the optimistic change; ops
+ * the snapshot already contains (or has superseded by seq) are acknowledged
+ * and dropped. Nothing is ever lost by adopting a snapshot.
+ */
+export function mergeInflightIntoSnapshot(snapshot: ClubRoundState, inflight: ClubOperation[]): { state: ClubRoundState; acknowledged: string[] } {
+  let state = snapshot;
+  const acknowledged = new Set<string>(snapshot.seenOps);
+  for (const operation of Array.isArray(inflight) ? inflight.filter(isOperation) : []) {
+    const result = applyClubOperation(state, operation);
+    if (result.applied) state = result.state;
+    else if (result.reason === 'stale-seq' || result.reason === 'duplicate') acknowledged.add(operation.opId);
+  }
+  return { state, acknowledged: [...acknowledged] };
+}
+
 // ---- Transports --------------------------------------------------------------
 
 export type ClubTransportStatus = 'connecting' | 'connected' | 'offline';
@@ -719,14 +781,14 @@ export function parsePanelMessage(raw: unknown, roomCode: string): ClubPanelMess
   return { kind: 'panel-ballot', roomCode, senderId: String(value.senderId), ballot, sentAtMs: Number(value.sentAtMs) || Date.now() };
 }
 
-const messageKey = (message: ClubMessage): string => `${message.kind}-${message.sentAtMs}-${message.senderId}-${message.kind === 'event' ? message.event.type : message.kind === 'operation' ? message.operation.opId : message.state.revision}`;
+const messageKey = (message: ClubMessage): string => `${message.kind}-${message.sentAtMs}-${message.senderId}-${message.kind === 'event' ? message.event.type : message.kind === 'operation' ? message.operation.opId : message.kind === 'ack' ? message.opIds.join(',') : message.kind === 'sync-request' ? message.reason : message.state.revision}`;
 
 const parseMessage = (raw: unknown, roomCode: string): ClubMessage | null => {
   if (!raw || typeof raw !== 'object') return null;
   const value = raw as Partial<ClubMessage>;
   if (value.schema !== CLUB_SCHEMA || normalizeRoomCode(value.roomCode) !== roomCode || !value.senderId) return null;
   if (value.kind === 'snapshot') {
-    const state = sanitizeClubState(value.state);
+    const state = sanitizeClubState((value as { state?: unknown }).state);
     return state ? { schema: CLUB_SCHEMA, roomCode, kind: 'snapshot', senderId: String(value.senderId), state, sentAtMs: Number(value.sentAtMs) || Date.now() } : null;
   }
   if (value.kind === 'event' && value.event && typeof value.event.type === 'string') {
@@ -738,6 +800,15 @@ const parseMessage = (raw: unknown, roomCode: string): ClubMessage | null => {
     if (operation.clientId !== value.senderId) return null;
     if (!clean(operation.opId, 80) || !Number.isFinite(Number(operation.seq)) || !Number.isFinite(Number(operation.lamport)) || !operation.event) return null;
     return { schema: CLUB_SCHEMA, roomCode, kind: 'operation', senderId: String(value.senderId), operation, sentAtMs: Number(value.sentAtMs) || Date.now() };
+  }
+  if (value.kind === 'ack') {
+    const raw = (value as { opIds?: unknown }).opIds;
+    const opIds = (Array.isArray(raw) ? raw : []).filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 80).slice(0, 50);
+    if (!opIds.length) return null;
+    return { schema: CLUB_SCHEMA, roomCode, kind: 'ack', senderId: String(value.senderId), opIds, sentAtMs: Number(value.sentAtMs) || Date.now() };
+  }
+  if (value.kind === 'sync-request') {
+    return { schema: CLUB_SCHEMA, roomCode, kind: 'sync-request', senderId: String(value.senderId), reason: clean((value as { reason?: unknown }).reason, 40), sentAtMs: Number(value.sentAtMs) || Date.now() };
   }
   return null;
 };
@@ -806,20 +877,11 @@ export function createLocalClubTransport(roomCode: string, onMessage: (message: 
  */
 export function preferSnapshot(current: ClubRoundState, incoming: ClubRoundState): boolean {
   if (!current || !incoming) return false;
+  // A provisional cold join has no host and always yields to a real room.
+  if (!current.hostSeatId && incoming.hostSeatId) return true;
   if (incoming.revision !== current.revision) return incoming.revision > current.revision;
   if (incoming.participants.length !== current.participants.length) return incoming.participants.length > current.participants.length;
   return incoming.updatedAtMs > current.updatedAtMs;
-}
-
-/**
- * A cold joiner starts its own low-revision room (it has no local storage).
- * The canonical host answers that fork with the real snapshot; everyone else
- * stays quiet so the exchange terminates.
- */
-export function shouldAnswerSnapshot(current: ClubRoundState, incoming: ClubRoundState, actorId: string): boolean {
-  return current.hostSeatId === actorId
-    && incoming.hostSeatId !== current.hostSeatId
-    && !preferSnapshot(current, incoming);
 }
 
 // Debug surface for the reconnection audit: it counts live Supabase channels,
@@ -851,7 +913,10 @@ export function createSupabaseClubTransport(client: RealtimeClientLike, roomCode
   let panelReady = false;
   const pending: ClubMessage[] = [];
   const panelPending: ClubPanelMessage[] = [];
-  const channel = client.channel(`club-room:${code}`, { config: { broadcast: { self: false }, presence: { key: senderId } } });
+  let roomChannel: RealtimeChannelLike | null = null;
+  let closed = false;
+  let attempt = 0;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   // Judge drafts never travel on a public topic. A private channel is
   // authorized by realtime.messages RLS against the round's judge seats; with
   // no database round there is nothing to authorize against, so we fail closed.
@@ -887,24 +952,56 @@ export function createSupabaseClubTransport(client: RealtimeClientLike, roomCode
       });
   }
   const wire = (message: ClubMessage) => {
-    void channel.send({ type: 'broadcast', event: 'club-message', payload: { ...message, schema: CLUB_SCHEMA, roomCode: code } }).catch(() => { status = 'offline'; });
-  };
-  channel
-    .on('broadcast', { event: 'club-message' }, payload => {
-      const raw = payload && typeof payload === 'object' ? (payload as { payload?: unknown }).payload : null;
-      const message = parseMessage(raw, code);
-      if (message) onMessage(message);
-    })
-    .on('presence', { event: 'sync' }, () => onStatus(status, Object.keys(channel.presenceState()).length))
-    .subscribe(nextStatus => {
-      status = nextStatus === 'SUBSCRIBED' ? 'connected' : nextStatus === 'CLOSED' || nextStatus === 'CHANNEL_ERROR' || nextStatus === 'TIMED_OUT' ? 'offline' : 'connecting';
-      if (status === 'connected') {
-        ready = true;
-        void channel.track?.({ seatId: senderId, onlineAt: Date.now() });
-        for (const message of pending.splice(0)) wire(message);
-      }
-      onStatus(status);
+    void roomChannel?.send({ type: 'broadcast', event: 'club-message', payload: { ...message, schema: CLUB_SCHEMA, roomCode: code } }).catch(() => {
+      status = 'offline';
+      scheduleReconnect();
     });
+  };
+  // A dropped WebSocket does not rejoin by itself: unsubscribe the dead
+  // channel and open a fresh one with bounded backoff. The channel registry
+  // is keyed by topic, so five drops still count as one active channel.
+  const scheduleReconnect = (): void => {
+    if (closed || reconnectTimer) return;
+    const delay = reconnectDelay(attempt);
+    attempt += 1;
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      if (closed) return;
+      const dead = roomChannel;
+      roomChannel = null;
+      void dead?.unsubscribe().finally(() => {
+        if (!closed) openRoom();
+      });
+    }, delay);
+  };
+  const openRoom = (): void => {
+    const next = client.channel(`club-room:${code}`, { config: { broadcast: { self: false }, presence: { key: senderId } } });
+    roomChannel = next;
+    next
+      .on('broadcast', { event: 'club-message' }, payload => {
+        const raw = payload && typeof payload === 'object' ? (payload as { payload?: unknown }).payload : null;
+        const message = parseMessage(raw, code);
+        if (message) onMessage(message);
+      })
+      .on('presence', { event: 'sync' }, () => onStatus(status, Object.keys(next.presenceState()).length))
+      .subscribe(nextStatus => {
+        if (closed || roomChannel !== next) return;
+        if (nextStatus === 'SUBSCRIBED') {
+          attempt = 0;
+          status = 'connected';
+          ready = true;
+          void next.track?.({ seatId: senderId, onlineAt: Date.now() });
+          for (const message of pending.splice(0)) wire(message);
+          onStatus(status);
+          return;
+        }
+        ready = false;
+        status = nextStatus === 'CLOSED' || nextStatus === 'CHANNEL_ERROR' || nextStatus === 'TIMED_OUT' ? 'offline' : 'connecting';
+        onStatus(status);
+        if (status === 'offline') scheduleReconnect();
+      });
+  };
+  openRoom();
   return {
     kind: 'supabase',
     send(message) {
@@ -919,9 +1016,13 @@ export function createSupabaseClubTransport(client: RealtimeClientLike, roomCode
       void panelChannel.send({ type: 'broadcast', event: 'club-panel', payload: { ...message, roomCode: code } }).catch(() => {});
     },
     close() {
+      closed = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      reconnectTimer = null;
       activeRealtimeChannels.delete(`club-room:${code}`);
       if (panelChannel) activeRealtimeChannels.delete(panelTopic);
-      void channel.unsubscribe();
+      void roomChannel?.unsubscribe();
+      roomChannel = null;
       if (panelChannel) void panelChannel.unsubscribe();
     },
     status: () => status,
