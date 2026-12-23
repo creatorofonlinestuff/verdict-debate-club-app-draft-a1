@@ -790,7 +790,7 @@ export function ClubRoom() {
                 <RfdDrawer ballot={ballot} />
               </div>}
               {round.ballots.length > 0 && <ul className="club-ballot-list">{round.ballots.map(entry => <li key={entry.id}><b>{entry.judgeLabel}</b><span>{entry.winner} · {entry.margin.toFixed(2)}</span><p>{entry.rfd.slice(0, 160)}…</p></li>)}</ul>}
-              {round.flow.length > 0 && <Suspense fallback={<p className="club-note">Loading post-round analytics…</p>}>
+              {round.flow.length > 0 && online && <Suspense fallback={<p className="club-note">Loading post-round analytics…</p>}>
                 <PostRoundAnalytics
                   cards={round.flow.map(node => ({ id: node.id, segmentIndex: node.segmentIndex, side: node.side, status: node.status }))}
                   panelBallots={round.ballots.map(entry => {
@@ -806,6 +806,7 @@ export function ClubRoom() {
                   })}
                 />
               </Suspense>}
+              {round.flow.length > 0 && !online && <p className="club-note">Analytics will return when you are back online.</p>}
             </article>
           </div>
 
