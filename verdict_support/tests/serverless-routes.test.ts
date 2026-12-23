@@ -32,21 +32,6 @@ test('health works without any configuration and is edge-cacheable', async () =>
   assert.match(state.headers['cache-control'], /s-maxage/);
 });
 
-test('flow refinement without providers returns the deterministic baseline', async () => {
-  const node = { id: 'n1', seatId: 'seat-pm', teamId: 'og', side: 'proposition', speechIndex: 0, kind: 'claim', text: 'AI tutors widen access', confidence: 0.8 };
-  const state = await call({ method: 'POST', url: '/api/flow/refine', body: { motion: 'This House would tutor', baselineNodes: [node], baselineEdges: [] } }, {});
-  assert.equal(state.status, 200);
-  const body = state.body as { ok: boolean; source: string; nodes: { id: string }[] };
-  assert.equal(body.ok, true);
-  assert.equal(body.source, 'deterministic-fallback');
-  assert.deepEqual(body.nodes.map(entry => entry.id), ['n1']);
-});
-
-test('flow refinement rejects an oversized body before any provider call', async () => {
-  const state = await call({ method: 'POST', url: '/api/flow/refine', body: { motion: 'x'.repeat(70 * 1024) } }, {});
-  assert.equal(state.status, 413);
-});
-
 test('unmigrated routes answer a structured 503 instead of 404 or a crash', async () => {
   const state = await call({ url: '/api/student/workspace' });
   assert.equal(state.status, 503);

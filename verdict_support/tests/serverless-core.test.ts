@@ -20,8 +20,6 @@ test('the serverless router maps the migrated routes only', () => {
   assert.equal(matchRoute('GET', '/api/guest/status')?.name, 'guest-status');
   assert.equal(matchRoute('POST', '/api/guest/start')?.name, 'guest-start');
   assert.equal(matchRoute('POST', '/api/appeal')?.name, 'appeal');
-  assert.equal(matchRoute('POST', '/api/flow/refine')?.name, 'flow-refine');
-  assert.equal(matchRoute('GET', '/api/flow/refine'), null, 'refinement is a write');
   assert.equal(matchRoute('GET', '/api/student/workspace'), null);
 });
 

@@ -30,7 +30,9 @@ if (process.argv.includes('--dry-run')) process.exit(0);
 
 const windows = process.platform === 'win32';
 const run = (command, args) => {
-  const result = spawnSync(command, args, { stdio: 'inherit', env, shell: windows });
+  // .cmd shims need a shell on Windows; a full node.exe path must NOT get one,
+  // or "C:\Program Files\nodejs\node.exe" is split at the space.
+  const result = spawnSync(command, args, { stdio: 'inherit', env, shell: command.endsWith('.cmd') });
   if (result.error) throw result.error;
   if (result.status !== 0) process.exit(result.status ?? 1);
 };
@@ -40,4 +42,4 @@ run(windows ? 'npm.cmd' : 'npm', ['run', 'typecheck:api']);
 run(windows ? 'npm.cmd' : 'npm', ['test']);
 run(windows ? 'npm.cmd' : 'npm', ['run', 'build']);
 run(process.execPath, ['scripts/verify-dist.mjs']);
-run(windows ? 'npx.cmd' : 'npx', ['playwright', 'test']);
+run(windows ? 'npm.cmd' : 'npm', ['run', 'test:e2e']);
