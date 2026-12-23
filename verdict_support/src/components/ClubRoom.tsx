@@ -11,6 +11,8 @@ import {
   type ClubTransportStatus,
 } from '../lib/liveClub';
 import { onOutboxFlush } from '../lib/offline/swRegister';
+import { clearOfflineOperation, loadOfflineOperations, loadOfflineRoom, saveOfflineOperation, saveOfflineRoom } from '../lib/club/offlineRoomStore';
+import { clubStatusLabel } from '../lib/club/statusLabels';
 import { RfdDrawer } from './RfdDrawer';
 import { ClubTabulation } from './ClubTabulation';
 import { Badge } from './ui';
@@ -27,6 +29,11 @@ const FORMATS: { id: ClubFormatId; label: string }[] = [
 ];
 
 const SEAT_KEY = 'verdict-club-seat';
+
+/** Release ACKed operations from memory and from the IndexedDB mirror. */
+function releaseInflight(roomCode: string, acknowledged: Iterable<string>): void {
+  for (const operation of acknowledgeInflightOperations(roomCode, acknowledged)) void clearOfflineOperation(roomCode, operation.opId);
+}
 
 // Seat identity is per tab (sessionStorage), so two tabs are two debaters and
 // a refresh keeps the same seat. The room itself is shared through localStorage.
@@ -93,6 +100,32 @@ export function ClubRoom() {
     };
   }, []);
 
+  // Hydrate from the IndexedDB mirror when local storage has nothing, then
+  // replay the operations it kept from the last session.
+  useEffect(() => {
+    const code = roundRef.current?.roomCode ?? initialCode;
+    if (!code) return;
+    let active = true;
+    void (async () => {
+      if (!roundRef.current) {
+        const saved = await loadOfflineRoom(code);
+        if (active && saved && !roundRef.current) {
+          roundRef.current = saved;
+          setRound(saved);
+          setCodeInput(saved.roomCode);
+        }
+      }
+      const operations = await loadOfflineOperations(code);
+      if (active) for (const operation of operations) queueClubOperation(code, operation);
+    })();
+    return () => { active = false; };
+  }, [initialCode]);
+
+  // Mirror every materialised state so a hard reload can rebuild it.
+  useEffect(() => {
+    if (round) void saveOfflineRoom(round);
+  }, [round]);
+
   // Local-only diagnostics for the reconnection audit (channel counts, no payloads).
   useEffect(() => {
     const target = window as Window & { __verdictRealtimeStats?: typeof realtimeChannelStats };
@@ -137,7 +170,7 @@ export function ClubRoom() {
       const current = roundRef.current;
       if (!current) return;
       if (message.kind === 'ack') {
-        acknowledgeInflightOperations(current.roomCode, message.opIds);
+        releaseInflight(current.roomCode, message.opIds);
         return;
       }
       if (message.kind === 'sync-request') {
@@ -157,7 +190,7 @@ export function ClubRoom() {
           // Never lose an operation we already sent: merge the unacknowledged
           // ones back into the authoritative snapshot, then release the ACKed.
           const merged = mergeInflightIntoSnapshot(message.state, readInflightOperations(message.state.roomCode));
-          acknowledgeInflightOperations(merged.state.roomCode, merged.acknowledged);
+          releaseInflight(merged.state.roomCode, merged.acknowledged);
           roundRef.current = merged.state;
           setRound(merged.state);
           saveClubRound(merged.state);
@@ -171,7 +204,7 @@ export function ClubRoom() {
         if (!result.applied && result.reason !== 'duplicate' && result.reason !== 'stale-seq') return;
         transportRef.current?.send({ schema: CLUB_SCHEMA, roomCode: current.roomCode, senderId: seat.id, kind: 'ack', opIds: [message.operation.opId], sentAtMs: Date.now() });
         if (!result.applied) return;
-        acknowledgeInflightOperations(result.state.roomCode, result.state.seenOps);
+        releaseInflight(result.state.roomCode, result.state.seenOps);
         roundRef.current = result.state;
         setRound(result.state);
         saveClubRound(result.state);
@@ -180,7 +213,7 @@ export function ClubRoom() {
       // Legacy event frame (older clients): still validated by the reducer.
       const next = reduceClubEvent(current, message.event, message.senderId);
       if (next === current) return;
-      acknowledgeInflightOperations(next.roomCode, next.seenOps);
+      releaseInflight(next.roomCode, next.seenOps);
       roundRef.current = next;
       setRound(next);
       saveClubRound(next);
@@ -382,6 +415,7 @@ export function ClubRoom() {
       transport.send({ schema: CLUB_SCHEMA, roomCode: current.roomCode, kind: 'operation', senderId: seat.id, operation, sentAtMs: Date.now() });
     } else {
       queueClubOperation(current.roomCode, operation);
+      void saveOfflineOperation(current.roomCode, operation);
     }
   }
 
@@ -459,11 +493,7 @@ export function ClubRoom() {
   const canManage = Boolean(round && (round.hostSeatId === seat.id || mySeat?.role === 'chair' || mySeat?.role === 'wing'));
   const pendingPois = round?.pois.filter(poi => poi.status === 'pending') ?? [];
   // Plain-English states only: transport and sync internals stay out of the UI.
-  const transportLabel = !online
-    ? 'Offline — changes saved on device'
-    : status === 'connected'
-      ? 'Live · Synced'
-      : status === 'connecting' ? 'Reconnecting…' : 'Offline — changes saved on device';
+  const transportLabel = clubStatusLabel({ online, status });
 
   return <div className="club-shell">
     <header className="club-header">
