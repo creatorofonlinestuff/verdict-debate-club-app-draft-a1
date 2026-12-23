@@ -20,7 +20,9 @@ for (const file of ['.env', '.env.local']) {
 const root = process.cwd();
 const dist = join(root, 'dist');
 const INITIAL_JS_BUDGET = 250 * 1024;
-const INITIAL_CSS_BUDGET = 250 * 1024;
+// The initial stylesheet is close to its cap: new feature CSS belongs in an
+// async chunk imported by its lazy component (see PostRoundAnalytics).
+const INITIAL_CSS_BUDGET = 50 * 1024;
 
 const walk = directory => readdirSync(directory).flatMap(entry => {
   const full = join(directory, entry);
