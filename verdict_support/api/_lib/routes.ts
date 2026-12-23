@@ -95,18 +95,26 @@ function mapBoard(row: Record<string, unknown>) {
   };
 }
 
-async function health(response: ApiResponse, env: Env): Promise<void> {
+async function health(response: ApiResponse, request: ApiRequest, env: Env): Promise<void> {
   const config = readCloudConfig(env);
+  // Clock sampling must never read an edge-cached body: `?time=1` opts out of
+  // the shared cache while the plain probe stays cheap and cacheable.
+  const timeOnly = /[?&]time=1(?:&|$)/.test(request.url ?? '');
+  const now = Date.now();
   json(response, 200, {
     ok: true,
     mode: 'serverless',
+    serverTime: now,
     services: {
       supabase: Boolean(config),
       serviceRole: Boolean(config?.serviceKey),
       owner: Boolean(envValue(env, 'OWNER_EMAIL') || envValue(env, 'OWNER_USER_ID')),
       ai: ['GEMINI_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'MISTRAL_API_KEY', 'OPENROUTER_API_KEY'].filter(name => envValue(env, name)),
     },
-  }, { 'cache-control': 'public, max-age=0, s-maxage=30, stale-while-revalidate=120' });
+  }, {
+    'cache-control': timeOnly ? 'no-store' : 'public, max-age=0, s-maxage=30, stale-while-revalidate=120',
+    'x-server-time': String(now),
+  });
 }
 
 async function boardsList(response: ApiResponse, request: ApiRequest, env: Env): Promise<void> {
@@ -866,7 +874,7 @@ export async function handleRequest(request: ApiRequest, response: ApiResponse, 
     return;
   }
   switch (match.name) {
-    case 'health': return health(response, env);
+    case 'health': return health(response, request, env);
     case 'boards': return boardsList(response, request, env);
     case 'board': return boardDetail(response, request, env, match.params.id);
     case 'admin-me': return adminMe(response, request, env);

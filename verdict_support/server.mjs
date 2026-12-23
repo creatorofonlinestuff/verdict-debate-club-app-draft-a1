@@ -1792,15 +1792,22 @@ async function handleApi(request, response) {
     const path = url.pathname;
     const method = request.method || 'GET';
 
-    if (method === 'GET' && path === '/api/health') return json(response, 200, {
-      ok: true, mode: 'local',
-      services: {
-        local: true,
-        supabase: Boolean(supabaseUrl && supabaseAnonKey),
-        firebase: Boolean(serverEnv('VITE_FIREBASE_API_KEY').trim()),
-        ai: configuredProviders().map(provider => provider.name),
-      },
-    }, { 'cache-control': 'public, max-age=0, s-maxage=30, stale-while-revalidate=120' });
+    if (method === 'GET' && path === '/api/health') {
+      const now = Date.now();
+      const timeOnly = url.searchParams.get('time') === '1';
+      return json(response, 200, {
+        ok: true, mode: 'local', serverTime: now,
+        services: {
+          local: true,
+          supabase: Boolean(supabaseUrl && supabaseAnonKey),
+          firebase: Boolean(serverEnv('VITE_FIREBASE_API_KEY').trim()),
+          ai: configuredProviders().map(provider => provider.name),
+        },
+      }, {
+        'cache-control': timeOnly ? 'no-store' : 'public, max-age=0, s-maxage=30, stale-while-revalidate=120',
+        'x-server-time': String(now),
+      });
+    }
     if (method === 'GET' && path === '/api/coach/status') return json(response, 200, { available: configuredProviders().length > 0, offline: configuredProviders().length === 0, providers: configuredProviders().map(provider => provider.name) }, { 'cache-control': 'public, max-age=0, s-maxage=60, stale-while-revalidate=300' });
     if (method === 'POST' && path === '/api/coach/offline') {
       limitRate(request, 'coach-offline', 30, 60 * 60 * 1000);

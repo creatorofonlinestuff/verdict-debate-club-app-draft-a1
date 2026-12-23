@@ -3,8 +3,8 @@ import { supabase } from '../lib/supabase';
 import { buildBallot, type Ballot } from '../lib/adjudicator/ballot';
 import type { FlowCard } from '../lib/flow';
 import {
-  CLUB_ROLES, CLUB_SCHEMA, applyClubOperation, clubTimerSnapshot, consumeRateLimit, createClubRound,
-  createLocalClubTransport, createRoomCode, createSeat, createSupabaseClubTransport, drainClubOperations,
+  CLUB_ROLES, CLUB_SCHEMA, HOST_LEASE_TIMEOUT_MS, HEARTBEAT_ACTIVE_MS, HEARTBEAT_IDLE_MS, applyClubOperation, clubTimerSnapshot, consumeRateLimit, createClubRound,
+  createLocalClubTransport, createRoomCode, createSeat, createSupabaseClubTransport, drainClubOperations, eligibleHostClaimants, monotonicNow,
   acknowledgeInflightOperations, addInflightOperation, loadClubRound, mergeInflightIntoSnapshot, normalizeRoomCode, preferSnapshot, pruneExpiredRooms, queueClubOperation, readInflightOperations, realtimeChannelStats, reduceClubEvent, saveClubRound,
   type ClubEvent, type ClubFlowNode, type ClubFormatId, type ClubMessage, type ClubOperation,
   type ClubPanelBallot, type ClubPanelMessage, type ClubRole, type ClubRoundState, type ClubSeat, type ClubTransport,
@@ -13,6 +13,8 @@ import {
 import { onOutboxFlush } from '../lib/offline/swRegister';
 import { clearOfflineOperation, loadOfflineOperations, loadOfflineRoom, saveOfflineOperation, saveOfflineRoom } from '../lib/club/offlineRoomStore';
 import { clubStatusLabel } from '../lib/club/statusLabels';
+import { digestHeartbeat, heartbeatMismatch } from '../lib/club/snapshotHeartbeat';
+import { computeElapsedMs, computeRemainingSeconds, estimateServerOffset, type ClockSample } from '../lib/club/timerSync';
 import { RfdDrawer } from './RfdDrawer';
 import { ClubTabulation } from './ClubTabulation';
 import { Badge } from './ui';
@@ -77,6 +79,12 @@ export function ClubRoom() {
   const [presence, setPresence] = useState(1);
   const [session, setSession] = useState<{ id: string; email: string } | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const [monoNow, setMonoNow] = useState(() => monotonicNow());
+  // Monotonic -> server mapping for the anchored clock. The offset comes from
+  // RTT-compensated /api/health samples; monoAtSample keeps the mapping stable
+  // across system clock jumps for the lifetime of this page.
+  const [clockSync, setClockSync] = useState(() => ({ monoAtSample: monotonicNow(), serverAtSample: Date.now(), offsetMs: 0 }));
+  const [hostNotice, setHostNotice] = useState('');
   const [copied, setCopied] = useState(false);
   const [composer, setComposer] = useState({ claim: '', warrant: '', impact: '', side: 'proposition' as ClubFlowNode['side'], kind: 'argument' as ClubFlowNode['kind'] });
   const [ballot, setBallot] = useState<Ballot | null>(null);
@@ -84,6 +92,7 @@ export function ClubRoom() {
   const [panelBlocked, setPanelBlocked] = useState('');
   const [online, setOnline] = useState(() => typeof navigator === 'undefined' || navigator.onLine !== false);
   const roundRef = useRef(round);
+  const hostSeatRef = useRef(round?.hostSeatId ?? '');
   const transportRef = useRef<ClubTransport | null>(null);
   const opRef = useRef({ seq: 0, lamport: 1 });
 
@@ -99,6 +108,47 @@ export function ClubRoom() {
       window.removeEventListener('offline', down);
     };
   }, []);
+
+  // Sample server time a few times at mount, then once a minute. `?time=1`
+  // bypasses the edge cache, so the estimate never reads a stale body.
+  useEffect(() => {
+    let active = true;
+    const samples: ClockSample[] = [];
+    const sample = async (): Promise<void> => {
+      const sentAtMs = Date.now();
+      try {
+        const response = await fetch('/api/health?time=1', { cache: 'no-store', headers: { accept: 'application/json' } });
+        const receivedAtMs = Date.now();
+        if (!response.ok) return;
+        const header = Number(response.headers.get('x-server-time'));
+        let serverMs = header;
+        if (!Number.isFinite(serverMs)) {
+          const body = await response.json().catch(() => null) as { serverTime?: number } | null;
+          serverMs = Number(body?.serverTime);
+        }
+        if (!active || !Number.isFinite(serverMs)) return;
+        samples.push({ sentAtMs, receivedAtMs, serverMs });
+        while (samples.length > 8) samples.shift();
+        const { offsetMs } = estimateServerOffset(samples);
+        setClockSync({ monoAtSample: monotonicNow(), serverAtSample: Date.now() + offsetMs, offsetMs });
+      } catch { /* offline: keep the neutral offset */ }
+    };
+    void (async () => { await sample(); await sample(); await sample(); })();
+    const id = window.setInterval(() => { void sample(); }, 60_000);
+    return () => { active = false; window.clearInterval(id); };
+  }, []);
+
+  // A calm, one-line notice when the round changes hands. No epoch, no lease.
+  useEffect(() => {
+    const currentHost = round?.hostSeatId ?? '';
+    const previousHost = hostSeatRef.current;
+    hostSeatRef.current = currentHost;
+    if (!previousHost || !currentHost || previousHost === currentHost) return;
+    const name = round?.participants.find(entry => entry.id === currentHost)?.name ?? 'another seat';
+    setHostNotice(`Host transferred to ${name}`);
+    const id = window.setTimeout(() => setHostNotice(''), 4000);
+    return () => window.clearTimeout(id);
+  }, [round?.hostSeatId, round?.participants]);
 
   // Hydrate from the IndexedDB mirror when local storage has nothing, then
   // replay the operations it kept from the last session.
@@ -155,7 +205,7 @@ export function ClubRoom() {
 
   useEffect(() => {
     if (!round?.timer.running) return;
-    const id = window.setInterval(() => setNow(Date.now()), 500);
+    const id = window.setInterval(() => { setNow(Date.now()); setMonoNow(monotonicNow()); }, 500);
     return () => window.clearInterval(id);
   }, [round?.timer.running]);
 
@@ -180,13 +230,39 @@ export function ClubRoom() {
         }
         return;
       }
+      if (message.kind === 'heartbeat') {
+        const frame = message.heartbeat;
+        if (!frame || frame.roomCode !== current.roomCode) return;
+        // A frame from an older epoch is a stale host: never let it move the lease.
+        if (frame.hostEpoch < (current.hostEpoch ?? 0)) return;
+        if (frame.hostEpoch > (current.hostEpoch ?? 0)) {
+          // A handoff happened while we were partitioned: pull the fenced snapshot.
+          transportRef.current?.send({ schema: CLUB_SCHEMA, roomCode: current.roomCode, senderId: seat.id, kind: 'sync-request', reason: 'epoch', sentAtMs: Date.now() });
+          return;
+        }
+        if (message.senderId !== current.hostSeatId) return;
+        const leased = reduceClubEvent(current, {
+          type: 'heartbeat', hostSeatId: message.senderId, hostEpoch: frame.hostEpoch,
+          seq: frame.seq, merkleRoot: frame.merkleRoot, bucketHashes: frame.bucketHashes, sentAtMs: frame.sentAtMs,
+        }, message.senderId, monotonicNow());
+        if (leased !== current) { roundRef.current = leased; setRound(leased); }
+        const mismatch = heartbeatMismatch(digestHeartbeat(leased, leased.hostEpoch ?? 0, Date.now()), frame);
+        if (mismatch !== 'stale' && mismatch.length) {
+          transportRef.current?.send({ schema: CLUB_SCHEMA, roomCode: current.roomCode, senderId: seat.id, kind: 'sync-request', reason: 'digest', sentAtMs: Date.now() });
+        }
+        return;
+      }
       if (message.kind === 'snapshot') {
         // The canonical host is authoritative even when a client's local
         // revision counter is higher: revisions are per-client, not global.
         const fromKnownHost = message.senderId === message.state.hostSeatId
           && message.senderId !== seat.id
           && (!current.hostSeatId || current.hostSeatId === message.state.hostSeatId);
-        if (fromKnownHost || preferSnapshot(current, message.state)) {
+        // One epoch forward, sent by the seat claiming it, and that seat is real.
+        const epochFenced = (message.state.hostEpoch ?? 0) === (current.hostEpoch ?? 0) + 1
+          && message.senderId === message.state.hostSeatId
+          && message.state.participants.some(entry => entry.id === message.state.hostSeatId && entry.role !== 'spectator');
+        if (fromKnownHost || epochFenced || preferSnapshot(current, message.state)) {
           // Never lose an operation we already sent: merge the unacknowledged
           // ones back into the authoritative snapshot, then release the ACKed.
           const merged = mergeInflightIntoSnapshot(message.state, readInflightOperations(message.state.roomCode));
@@ -305,6 +381,47 @@ export function ClubRoom() {
     return () => window.clearInterval(id);
   }, [status, round?.hostSeatId, seat.id]);
 
+  // Compact digest heartbeat: the canonical host proves it is alive without
+  // shipping a snapshot. Active rounds beat faster, but every period stays
+  // below the lease so a healthy host is never mistaken for a silent one.
+  useEffect(() => {
+    if (status !== 'connected' || !round || round.hostSeatId !== seat.id) return;
+    const period = round.phase === 'live' && round.timer.running ? HEARTBEAT_ACTIVE_MS : HEARTBEAT_IDLE_MS;
+    const beat = () => {
+      const current = roundRef.current;
+      const transport = transportRef.current;
+      if (!current || !transport || current.hostSeatId !== seat.id || transport.status() !== 'connected') return;
+      transport.send({
+        schema: CLUB_SCHEMA, roomCode: current.roomCode, senderId: seat.id, kind: 'heartbeat',
+        heartbeat: digestHeartbeat(current, current.hostEpoch ?? 0, Date.now()), sentAtMs: Date.now(),
+      });
+    };
+    beat();
+    const id = window.setInterval(beat, period);
+    return () => window.clearInterval(id);
+  }, [status, round?.hostSeatId, round?.hostEpoch, round?.phase, round?.timer.running, seat.id]);
+
+  // Lease watchdog: after a silent host, exactly the canonical claimant (chair
+  // first, then lowest active seat) proposes the next epoch. The reducer revalidates
+  // the claim, so a spectator or a stale host can never take the round.
+  useEffect(() => {
+    if (status !== 'connected' || !round) return;
+    const id = window.setInterval(() => {
+      const current = roundRef.current;
+      if (!current || current.hostSeatId === seat.id) return;
+      const mine = current.participants.find(entry => entry.id === seat.id);
+      if (!mine || mine.role === 'spectator') return;
+      if (monotonicNow() - (current.lastHostHeartbeatMonoMs || 0) <= HOST_LEASE_TIMEOUT_MS) return;
+      const claimView = {
+        ...current,
+        participants: current.participants.map(entry => entry.id === seat.id ? { ...entry, lastSeenAtMs: Date.now() } : entry),
+      };
+      if (eligibleHostClaimants(claimView, Date.now(), HOST_LEASE_TIMEOUT_MS)[0] !== seat.id) return;
+      dispatch({ type: 'host-transfer', newHostSeatId: seat.id, nextEpoch: (current.hostEpoch ?? 0) + 1, reason: 'lease-expired' });
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [status, round?.roomCode, seat.id]);
+
   // Retry unacknowledged operations until a snapshot or a peer ACKs them.
   // Duplicates are harmless: the reducer dedupes by opId.
   useEffect(() => {
@@ -340,14 +457,24 @@ export function ClubRoom() {
     }
   }), [seat.id]);
 
-  const snapshot = useMemo(() => round ? clubTimerSnapshot(round, now) : null, [round, now]);
+  const monoToServerOffsetMs = clockSync.serverAtSample - clockSync.monoAtSample;
+  const serverNowMs = monoNow + monoToServerOffsetMs;
+  const snapshot = useMemo(() => {
+    if (!round) return null;
+    // Anchored timers read server time; legacy timers keep their wall-clock path.
+    return clubTimerSnapshot(round, round.timer.anchor ? serverNowMs : now);
+  }, [round, now, serverNowMs]);
+  // The headline countdown comes from the replicated anchor + monotonic clock,
+  // so two tabs with skewed system clocks still agree to the second.
+  const anchoredRemainingMs = round?.timer.anchor ? computeRemainingSeconds(round.timer.anchor, monoNow, monoToServerOffsetMs) * 1000 : null;
+  const anchoredElapsedMs = round?.timer.anchor ? computeElapsedMs(round.timer.anchor, monoNow, monoToServerOffsetMs) : null;
 
   function makeOperation(event: ClubEvent): ClubOperation {
     const current = roundRef.current;
     const seq = (current?.clientSeqs[seat.id] ?? 0) + 1;
     const lamport = Math.max(current?.lamport ?? 1, opRef.current.lamport) + 1;
     opRef.current = { seq, lamport };
-    return { opId: `${seat.id}-${seq}-${lamport}-${Math.random().toString(36).slice(2, 8)}`, clientId: seat.id, seq, lamport, event };
+    return { opId: `${seat.id}-${seq}-${lamport}-${Math.random().toString(36).slice(2, 8)}`, clientId: seat.id, seq, lamport, hostEpoch: current?.hostEpoch ?? 0, event };
   }
 
   function receivePanelBallot(message: ClubPanelMessage): void {
@@ -405,7 +532,7 @@ export function ClubRoom() {
     const current = roundRef.current;
     if (!current) return;
     const operation = makeOperation(event);
-    const result = applyClubOperation(current, operation);
+    const result = applyClubOperation(current, operation, monotonicNow());
     if (!result.applied) return;
     roundRef.current = result.state;
     setRound(result.state);
@@ -417,6 +544,13 @@ export function ClubRoom() {
       queueClubOperation(current.roomCode, operation);
       void saveOfflineOperation(current.roomCode, operation);
     }
+  }
+
+  function dispatchTimer(action: 'start' | 'pause' | 'reset' | 'next' | 'previous'): void {
+    dispatch({
+      type: 'timer', action, atMs: Date.now(), serverNowMs: Date.now() + clockSync.offsetMs,
+      speakerId: seat.id, maxSeconds: snapshot?.segment.durationSeconds,
+    });
   }
 
   function updateProfile(nextName: string, nextRole: ClubRole): void {
@@ -501,6 +635,7 @@ export function ClubRoom() {
       <div className="club-header-actions">
         {round && <button type="button" className="club-code" onClick={copyCode} aria-label={`${round.roomCode} ${copied ? 'copied' : 'copy'} room code`}>{round.roomCode}{' '}<small>{copied ? 'copied' : 'copy'}</small></button>}
         <Badge tone={status === 'connected' ? 'success' : status === 'connecting' ? 'warning' : 'danger'}>{transportLabel}</Badge>
+        {hostNotice && <span className="club-note" role="status">{hostNotice}</span>}
         <span className="club-presence" title="Participants visible in this room">● {supabase && session ? presence : round?.participants.length ?? 1}</span>
         <a className="button secondary" href="/">Home</a>
       </div>
@@ -569,13 +704,13 @@ export function ClubRoom() {
           <div className="club-console">
             <article className="club-block club-timer">
               <header><span>SPEECH {snapshot.segmentIndex + 1} / {snapshot.segmentCount}</span><b>{snapshot.segment.name}</b></header>
-              <div className="club-clock"><b>{clock(snapshot.remainingMs)}</b><span>{clock(snapshot.elapsedMs)} spoken · {snapshot.overtimeMs ? `+${clock(snapshot.overtimeMs)} over` : snapshot.poiWindowOpen ? 'POI window open' : 'POI window closed'}</span></div>
+              <div className="club-clock"><b>{clock(anchoredRemainingMs ?? snapshot.remainingMs)}</b><span>{clock(anchoredElapsedMs ?? snapshot.elapsedMs)} spoken · {snapshot.overtimeMs ? `+${clock(snapshot.overtimeMs)} over` : snapshot.poiWindowOpen ? 'POI window open' : 'POI window closed'}</span></div>
               <div className="live-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={snapshot.progress} aria-label="Speech progress"><i style={{ width: `${snapshot.progress}%` }} /></div>
               <div className="club-actions">
-                <button type="button" className="button primary" onClick={() => dispatch({ type: 'timer', action: round.timer.running ? 'pause' : 'start', atMs: Date.now() })} disabled={!canManage}>{round.timer.running ? 'Pause' : 'Start'}</button>
-                <button type="button" className="button" onClick={() => dispatch({ type: 'timer', action: 'previous', atMs: Date.now() })} disabled={!canManage || snapshot.segmentIndex === 0}>← Previous</button>
-                <button type="button" className="button" onClick={() => dispatch({ type: 'timer', action: 'next', atMs: Date.now() })} disabled={!canManage || snapshot.segmentIndex >= snapshot.segmentCount - 1}>Next →</button>
-                <button type="button" className="quiet-link" onClick={() => dispatch({ type: 'timer', action: 'reset', atMs: Date.now() })} disabled={!canManage}>Reset</button>
+                <button type="button" className="button primary" onClick={() => dispatchTimer(round.timer.running ? 'pause' : 'start')} disabled={!canManage}>{round.timer.running ? 'Pause' : 'Start'}</button>
+                <button type="button" className="button" onClick={() => dispatchTimer('previous')} disabled={!canManage || snapshot.segmentIndex === 0}>← Previous</button>
+                <button type="button" className="button" onClick={() => dispatchTimer('next')} disabled={!canManage || snapshot.segmentIndex >= snapshot.segmentCount - 1}>Next →</button>
+                <button type="button" className="quiet-link" onClick={() => dispatchTimer('reset')} disabled={!canManage}>Reset</button>
               </div>
             </article>
 

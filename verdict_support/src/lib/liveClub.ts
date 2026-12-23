@@ -8,12 +8,22 @@
 import { getFormatConfig } from './timers';
 import { ResilientStorage, type StorageLike } from './resilientStorage';
 import { acknowledgeOutbox } from './club/resyncProtocol';
+import type { DigestHeartbeat } from './club/snapshotHeartbeat';
+import type { TimerAnchor } from './club/timerSync';
 
 export const CLUB_SCHEMA = 1;
 export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 export const ROOM_CODE_LENGTH = 6;
 export const ROOM_TTL_MS = 4 * 60 * 60 * 1000;
 export const MAX_SEEN_OPS = 500;
+/**
+ * How long the canonical host may stay silent before another seated member can
+ * claim the round. Measured on the local monotonic clock, never wall time.
+ * Heartbeats must be more frequent than this: active 2.5s, idle 4s.
+ */
+export const HOST_LEASE_TIMEOUT_MS = 6_000;
+export const HEARTBEAT_ACTIVE_MS = 2_500;
+export const HEARTBEAT_IDLE_MS = 4_000;
 
 /** Speaker / judge / spectator caps per format. A format never grows past these. */
 export const FORMAT_CAPACITY = Object.freeze({
@@ -61,6 +71,12 @@ export type ClubTimer = {
   running: boolean;
   startedAtMs: number | null;
   elapsedMs: number;
+  /**
+   * Server-anchored clock (see club/timerSync.ts). Optional so legacy rooms and
+   * fixtures keep the wall-clock fields above; when present the live countdown
+   * renders from the anchor instead.
+   */
+  anchor?: TimerAnchor;
 };
 
 export type ClubPoi = {
@@ -123,10 +139,20 @@ export type ClubRoundState = {
   clientSeqs: Record<string, number>;
   createdAtMs: number;
   lastActivityMs: number;
+  /**
+   * Host fencing epoch. It only ever grows, and only through a validated
+   * host-transfer event, so a stale host cannot write itself back in.
+   */
+  hostEpoch: number;
+  /**
+   * Local monotonic receipt time of the canonical host's last heartbeat.
+   * Never replicated: `performance.now()` is per page, so snapshots reset it.
+   */
+  lastHostHeartbeatMonoMs: number;
 };
 
 /** One causally ordered mutation. `seq` is per client, `lamport` orders across clients. */
-export type ClubOperation = { opId: string; clientId: string; seq: number; lamport: number; event: ClubEvent };
+export type ClubOperation = { opId: string; clientId: string; seq: number; lamport: number; hostEpoch?: number; event: ClubEvent };
 export type ClubOpResult = { state: ClubRoundState; applied: boolean; reason: string };
 
 export type ClubPanelBallot = ClubBallot & { status: 'draft' | 'submitted'; submittedBy: string };
@@ -139,7 +165,9 @@ export type ClubEvent =
   | { type: 'motion'; motion: string }
   | { type: 'format'; formatId: ClubFormatId }
   | { type: 'phase'; phase: ClubPhase }
-  | { type: 'timer'; action: 'start' | 'pause' | 'reset' | 'next' | 'previous'; atMs: number }
+  | { type: 'timer'; action: 'start' | 'pause' | 'reset' | 'next' | 'previous'; atMs: number; serverNowMs?: number; speakerId?: string; maxSeconds?: number }
+  | { type: 'heartbeat'; hostSeatId: string; hostEpoch: number; seq: number; merkleRoot: string; bucketHashes: DigestHeartbeat['bucketHashes']; sentAtMs: number }
+  | { type: 'host-transfer'; newHostSeatId: string; nextEpoch: number; reason: 'lease-expired' | 'chair-left' | 'explicit' }
   | { type: 'poi-offer'; poi: ClubPoi }
   | { type: 'poi-resolve'; id: string; status: PoiStatus; atMs: number }
   | { type: 'flow-add'; node: ClubFlowNode }
@@ -153,6 +181,7 @@ export type ClubMessage =
   | { schema: number; roomCode: string; kind: 'operation'; senderId: string; operation: ClubOperation; sentAtMs: number }
   | { schema: number; roomCode: string; kind: 'snapshot'; senderId: string; state: ClubRoundState; sentAtMs: number }
   | { schema: number; roomCode: string; kind: 'ack'; senderId: string; opIds: string[]; sentAtMs: number }
+  | { schema: number; roomCode: string; kind: 'heartbeat'; senderId: string; heartbeat: DigestHeartbeat; sentAtMs: number }
   | { schema: number; roomCode: string; kind: 'sync-request'; senderId: string; reason: string; sentAtMs: number };
 
 const clean = (value: unknown, max: number): string => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
@@ -219,10 +248,22 @@ export function createClubRound(input: { roomCode: string; motion: string; forma
     clientSeqs: {},
     createdAtMs: Date.now(),
     lastActivityMs: Date.now(),
+    hostEpoch: 0,
+    lastHostHeartbeatMonoMs: 0,
   };
 }
 
+/**
+ * Speaking time at `nowMs`. When the timer carries a server anchor, `nowMs`
+ * must be server time (see club/timerSync.ts); legacy timers keep using the
+ * wall-clock `startedAtMs` they always stored.
+ */
 export function timerElapsed(timer: ClubTimer, nowMs: number): number {
+  const anchor = timer.anchor;
+  if (anchor) {
+    const running = anchor.running ? Math.max(0, nowMs - anchor.anchorServerMs) : 0;
+    return Math.max(0, anchor.elapsedAtAnchorMs + running);
+  }
   const running = timer.running && Number.isFinite(timer.startedAtMs) ? Math.max(0, nowMs - Number(timer.startedAtMs)) : 0;
   return Math.max(0, timer.elapsedMs + running);
 }
@@ -248,11 +289,35 @@ export function clubTimerSnapshot(state: ClubRoundState, nowMs: number) {
 const seatById = (state: ClubRoundState, id: string) => state.participants.find(seat => seat.id === id) ?? null;
 const canManage = (state: ClubRoundState, actorId: string): boolean => actorId === state.hostSeatId || ['chair', 'wing'].includes(seatById(state, actorId)?.role ?? '');
 
+/** Monotonic milliseconds when the platform has them; wall time is only a fallback. */
+export function monotonicNow(): number {
+  try {
+    if (typeof performance !== 'undefined' && Number.isFinite(performance.now())) return performance.now();
+  } catch { /* no performance clock */ }
+  return Date.now();
+}
+
+/**
+ * Who may claim the round, in priority order: seated chairs first (lowest id),
+ * then the lowest active non-spectator seat. Spectators never appear.
+ */
+export function eligibleHostClaimants(state: ClubRoundState, nowMs = Date.now(), activeWithinMs = HOST_LEASE_TIMEOUT_MS): string[] {
+  const seated = (state?.participants ?? []).filter(seat => seat && seat.id && seat.role !== 'spectator');
+  const active = activeWithinMs > 0 ? seated.filter(seat => nowMs - (Number(seat.lastSeenAtMs) || 0) <= activeWithinMs) : seated;
+  const pool = active.length ? active : seated;
+  const chairs = pool.filter(seat => seat.role === 'chair').map(seat => seat.id).sort();
+  return chairs.length ? chairs : pool.map(seat => seat.id).sort();
+}
+
 /**
  * Apply one event. Illegal actions return the same state object, so callers can
  * compare identity to know whether anything changed.
+ *
+ * `nowMonoMs` is the caller's monotonic clock. It only feeds the host lease, so
+ * replaying a shared mutation with a different local clock cannot change any
+ * replicated field.
  */
-export function reduceClubEvent(state: ClubRoundState, event: ClubEvent, actorId: string): ClubRoundState {
+export function reduceClubEvent(state: ClubRoundState, event: ClubEvent, actorId: string, nowMonoMs: number = monotonicNow()): ClubRoundState {
   if (!state || state.schema !== CLUB_SCHEMA || !event || typeof event !== 'object') return state;
   const next = { ...state, participants: [...state.participants], pois: [...state.pois], flow: [...state.flow], ballots: [...state.ballots], timer: { ...state.timer } };
   const bump = () => {
@@ -340,21 +405,73 @@ export function reduceClubEvent(state: ClubRoundState, event: ClubEvent, actorId
     case 'timer': {
       if (!canManage(state, actorId)) return state;
       const format = getFormatConfig(state.formatId);
+      const currentSegment = format.segments[clamp(state.timer.segmentIndex, 0, format.segments.length - 1)];
+      // Anchored timers live on server time; legacy timers bank elapsed time
+      // against the wall clock carried by the event itself.
+      const serverNowMs = Number.isFinite(Number(event.serverNowMs)) ? Math.max(0, Number(event.serverNowMs)) : Math.max(0, Number(event.atMs) || 0);
+      const speakerId = clean(event.speakerId, 60) || state.timer.anchor?.speakerId || actorId;
+      const bankedMs = timerElapsed(state.timer, state.timer.anchor ? serverNowMs : event.atMs);
+      const anchor = (elapsedMs: number, running: boolean, maxSeconds: number) => ({
+        anchorServerMs: serverNowMs,
+        elapsedAtAnchorMs: Math.max(0, Math.round(elapsedMs)),
+        running,
+        speakerId,
+        maxSeconds: Math.max(0, Math.round(maxSeconds)),
+      });
       if (event.action === 'start') {
         if (next.timer.running) return state;
-        next.timer = { ...next.timer, running: true, startedAtMs: event.atMs };
+        next.timer = { ...next.timer, running: true, startedAtMs: event.atMs, anchor: anchor(bankedMs, true, Number(event.maxSeconds) || currentSegment.durationSeconds) };
       } else if (event.action === 'pause') {
         if (!next.timer.running) return state;
-        next.timer = { ...next.timer, running: false, elapsedMs: timerElapsed(state.timer, event.atMs), startedAtMs: null };
+        next.timer = { ...next.timer, running: false, elapsedMs: bankedMs, startedAtMs: null, anchor: anchor(bankedMs, false, Number(event.maxSeconds) || next.timer.anchor?.maxSeconds || currentSegment.durationSeconds) };
       } else if (event.action === 'reset') {
-        next.timer = { segmentIndex: 0, running: false, startedAtMs: null, elapsedMs: 0 };
+        next.timer = { segmentIndex: 0, running: false, startedAtMs: null, elapsedMs: 0, anchor: anchor(0, false, format.segments[0].durationSeconds) };
       } else {
         const delta = event.action === 'next' ? 1 : -1;
         const segmentIndex = clamp(state.timer.segmentIndex + delta, 0, format.segments.length - 1);
         if (segmentIndex === state.timer.segmentIndex) return state;
-        next.timer = { segmentIndex, running: false, startedAtMs: null, elapsedMs: 0 };
+        next.timer = { segmentIndex, running: false, startedAtMs: null, elapsedMs: 0, anchor: anchor(0, false, format.segments[segmentIndex].durationSeconds) };
         next.pois = next.pois.map(poi => poi.status === 'pending' ? { ...poi, status: 'expired', resolvedAtMs: event.atMs } : poi);
       }
+      return bump();
+    }
+    case 'heartbeat': {
+      // Liveness only: a heartbeat never mutates shared round content, so it is
+      // handled locally and never enters the operation log.
+      const sender = seatById(state, event.hostSeatId);
+      if (!sender || sender.role === 'spectator') return state;
+      const incomingEpoch = Math.max(0, Math.round(Number(event.hostEpoch) || 0));
+      if (incomingEpoch < state.hostEpoch) return state; // stale host: fenced out
+      if (incomingEpoch !== state.hostEpoch || event.hostSeatId !== state.hostSeatId) return state;
+      const mono = Math.max(0, nowMonoMs);
+      if (mono <= state.lastHostHeartbeatMonoMs) return state; // replayed frame
+      next.lastHostHeartbeatMonoMs = mono;
+      // Presence freshness is local receipt time, never the sender's clock.
+      next.participants = next.participants.map(entry => entry.id === event.hostSeatId ? { ...entry, lastSeenAtMs: Math.max(entry.lastSeenAtMs, Date.now()) } : entry);
+      return next;
+    }
+    case 'host-transfer': {
+      const actor = seatById(state, actorId);
+      if (!actor || actor.role === 'spectator') return state;
+      const target = seatById(state, event.newHostSeatId);
+      if (!target || target.role === 'spectator') return state;
+      if (Math.round(Number(event.nextEpoch)) !== state.hostEpoch + 1) return state;
+      const explicit = event.reason === 'explicit' && actorId === state.hostSeatId;
+      // The actor is demonstrably alive (it just sent this claim), so treat it
+      // as fresh when ranking claimants; a disconnected chair stays stale.
+      const claimantView = {
+        ...state,
+        participants: state.participants.map(entry => entry.id === actorId ? { ...entry, lastSeenAtMs: Date.now() } : entry),
+      };
+      if (!explicit && !eligibleHostClaimants(claimantView).includes(actorId)) return state;
+      if (event.newHostSeatId !== actorId && !explicit) return state;
+      const hostPresent = Boolean(seatById(state, state.hostSeatId));
+      const leaseExpired = Math.max(0, nowMonoMs) - (state.lastHostHeartbeatMonoMs || 0) > HOST_LEASE_TIMEOUT_MS;
+      const chairLeft = event.reason === 'chair-left' && !hostPresent;
+      if (!leaseExpired && !chairLeft && !explicit) return state;
+      next.hostSeatId = event.newHostSeatId;
+      next.hostEpoch = state.hostEpoch + 1;
+      next.lastHostHeartbeatMonoMs = Math.max(0, nowMonoMs);
       return bump();
     }
     case 'poi-offer': {
@@ -428,12 +545,18 @@ export function reduceClubEvent(state: ClubRoundState, event: ClubEvent, actorId
   }
 }
 
+const HOST_AUTHORITY_EVENTS = new Set<ClubEvent['type']>([
+  'timer', 'phase', 'motion', 'format', 'role', 'ballot', 'ballot-release', 'host-transfer', 'heartbeat',
+]);
+
 const operationKey = (event: ClubEvent, clientId: string): string => {
   switch (event.type) {
     case 'flow-add': return `flow:add:${event.node?.id ?? ''}`;
     case 'flow-status':
     case 'flow-remove': return `flow:${event.id}`;
     case 'timer': return 'timer';
+    case 'host-transfer': return 'host:transfer';
+    case 'heartbeat': return '';
     case 'poi-offer': return `poi:${event.poi?.id ?? ''}`;
     case 'poi-resolve': return `poi:${event.id}`;
     case 'ballot':
@@ -456,7 +579,7 @@ const operationKey = (event: ClubEvent, clientId: string): string => {
  *  - a Lamport clock older than the key's last writer loses the LWW race,
  *  - a POI status transition out of a terminal state is monotonic-invalid.
  */
-export function applyClubOperation(state: ClubRoundState, operation: ClubOperation): ClubOpResult {
+export function applyClubOperation(state: ClubRoundState, operation: ClubOperation, nowMonoMs: number = monotonicNow()): ClubOpResult {
   if (!state || state.schema !== CLUB_SCHEMA) return { state, applied: false, reason: 'invalid-state' };
   const opId = clean(operation?.opId, 80);
   const clientId = clean(operation?.clientId, 60);
@@ -466,6 +589,12 @@ export function applyClubOperation(state: ClubRoundState, operation: ClubOperati
   const event = operation.event;
   if (state.seenOps.includes(opId)) return { state, applied: false, reason: 'duplicate' };
   if (seq <= (state.clientSeqs[clientId] ?? 0)) return { state, applied: false, reason: 'stale-seq' };
+  // A packet stamped with an older host epoch may not move host-owned state:
+  // the seat that lost a handoff cannot write itself back in.
+  const opEpoch = Number(operation.hostEpoch);
+  if (Number.isFinite(opEpoch) && opEpoch < state.hostEpoch && HOST_AUTHORITY_EVENTS.has(event.type)) {
+    return { state, applied: false, reason: 'stale-host' };
+  }
   if (event.type !== 'join' && !state.participants.some(seat => seat.id === clientId)) return { state, applied: false, reason: 'unknown-seat' };
   if (event.type === 'poi-resolve') {
     const poi = state.pois.find(entry => entry.id === event.id);
@@ -477,7 +606,7 @@ export function applyClubOperation(state: ClubRoundState, operation: ClubOperati
   if (current && (lamport < current.lamport || (lamport === current.lamport && clientId < current.clientId))) {
     return { state, applied: false, reason: 'stale-lamport' };
   }
-  const reduced = reduceClubEvent(state, event, clientId);
+  const reduced = reduceClubEvent(state, event, clientId, nowMonoMs);
   if (reduced === state) return { state, applied: false, reason: 'rejected-by-reducer' };
   const next: ClubRoundState = {
     ...reduced,
@@ -517,6 +646,16 @@ export function sanitizeClubState(raw: unknown): ClubRoundState | null {
   if (!participants.length) return null;
   const hostSeatId = participants.some(seat => seat.id === value.hostSeatId) ? String(value.hostSeatId) : participants[0].id;
   const timer = (value.timer && typeof value.timer === 'object' ? value.timer : {}) as Partial<ClubTimer>;
+  const anchorRaw = timer.anchor && typeof timer.anchor === 'object' ? timer.anchor as Partial<TimerAnchor> : null;
+  const anchor: TimerAnchor | undefined = anchorRaw && Number.isFinite(Number(anchorRaw.anchorServerMs))
+    ? {
+      anchorServerMs: Math.max(0, Number(anchorRaw.anchorServerMs)),
+      elapsedAtAnchorMs: clamp(Math.round(Number(anchorRaw.elapsedAtAnchorMs) || 0), 0, 24 * 60 * 60 * 1000),
+      running: Boolean(anchorRaw.running),
+      speakerId: clean(anchorRaw.speakerId, 60),
+      maxSeconds: clamp(Math.round(Number(anchorRaw.maxSeconds) || 0), 0, 24 * 60 * 60),
+    }
+    : undefined;
   return {
     schema: CLUB_SCHEMA,
     roomCode,
@@ -530,6 +669,7 @@ export function sanitizeClubState(raw: unknown): ClubRoundState | null {
       running: Boolean(timer.running),
       startedAtMs: Number.isFinite(Number(timer.startedAtMs)) ? Number(timer.startedAtMs) : null,
       elapsedMs: clamp(Math.round(Number(timer.elapsedMs) || 0), 0, 24 * 60 * 60 * 1000),
+      ...(anchor ? { anchor } : {}),
     },
     pois: (Array.isArray(value.pois) ? value.pois : []).slice(-40).flatMap(poi => {
       if (!poi || typeof poi !== 'object' || !['pending', 'accepted', 'declined', 'withdrawn', 'expired'].includes(String(poi.status))) return [];
@@ -569,6 +709,9 @@ export function sanitizeClubState(raw: unknown): ClubRoundState | null {
       : {},
     createdAtMs: Math.max(0, Number(value.createdAtMs) || Number(value.updatedAtMs) || 0),
     lastActivityMs: Math.max(0, Number(value.lastActivityMs) || Number(value.updatedAtMs) || 0),
+    hostEpoch: Math.max(0, Math.round(Number(value.hostEpoch) || 0)),
+    // A monotonic reading is only meaningful inside the page that took it.
+    lastHostHeartbeatMonoMs: 0,
   };
 }
 
@@ -781,7 +924,20 @@ export function parsePanelMessage(raw: unknown, roomCode: string): ClubPanelMess
   return { kind: 'panel-ballot', roomCode, senderId: String(value.senderId), ballot, sentAtMs: Number(value.sentAtMs) || Date.now() };
 }
 
-const messageKey = (message: ClubMessage): string => `${message.kind}-${message.sentAtMs}-${message.senderId}-${message.kind === 'event' ? message.event.type : message.kind === 'operation' ? message.operation.opId : message.kind === 'ack' ? message.opIds.join(',') : message.kind === 'sync-request' ? message.reason : message.state.revision}`;
+const messageKey = (message: ClubMessage): string => {
+  const detail = (() => {
+    switch (message.kind) {
+      case 'event': return message.event.type;
+      case 'operation': return message.operation.opId;
+      case 'ack': return message.opIds.join(',');
+      case 'sync-request': return message.reason;
+      case 'heartbeat': return `${message.heartbeat.hostEpoch}:${message.heartbeat.seq}:${message.heartbeat.merkleRoot}`;
+      case 'snapshot': return String(message.state.revision);
+      default: return '';
+    }
+  })();
+  return `${message.kind}-${message.sentAtMs}-${message.senderId}-${detail}`;
+};
 
 const parseMessage = (raw: unknown, roomCode: string): ClubMessage | null => {
   if (!raw || typeof raw !== 'object') return null;
@@ -806,6 +962,29 @@ const parseMessage = (raw: unknown, roomCode: string): ClubMessage | null => {
     const opIds = (Array.isArray(raw) ? raw : []).filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 80).slice(0, 50);
     if (!opIds.length) return null;
     return { schema: CLUB_SCHEMA, roomCode, kind: 'ack', senderId: String(value.senderId), opIds, sentAtMs: Number(value.sentAtMs) || Date.now() };
+  }
+  if (value.kind === 'heartbeat') {
+    const raw = (value as { heartbeat?: Partial<DigestHeartbeat> }).heartbeat;
+    if (!raw || typeof raw !== 'object' || !raw.bucketHashes || typeof raw.bucketHashes !== 'object') return null;
+    const merkleRoot = clean(raw.merkleRoot, 40);
+    if (!merkleRoot) return null;
+    const bucketHashes = Object.fromEntries(
+      (['cards', 'speakers', 'timer', 'ballotsMeta'] as const).flatMap(bucket => {
+        const hash = clean((raw.bucketHashes as Record<string, unknown>)[bucket], 40);
+        return hash ? [[bucket, hash]] : [];
+      }),
+    ) as DigestHeartbeat['bucketHashes'];
+    return {
+      schema: CLUB_SCHEMA, roomCode, kind: 'heartbeat', senderId: String(value.senderId),
+      heartbeat: {
+        roomCode, seq: Math.max(0, Math.round(Number(raw.seq) || 0)), merkleRoot, bucketHashes,
+        hostEpoch: Math.max(0, Math.round(Number(raw.hostEpoch) || 0)),
+        opCount: Math.max(0, Math.round(Number(raw.opCount) || 0)),
+        cardCount: Math.max(0, Math.round(Number(raw.cardCount) || 0)),
+        sentAtMs: Number(raw.sentAtMs) || Date.now(),
+      },
+      sentAtMs: Number(value.sentAtMs) || Date.now(),
+    };
   }
   if (value.kind === 'sync-request') {
     return { schema: CLUB_SCHEMA, roomCode, kind: 'sync-request', senderId: String(value.senderId), reason: clean((value as { reason?: unknown }).reason, 40), sentAtMs: Number(value.sentAtMs) || Date.now() };
@@ -879,6 +1058,10 @@ export function preferSnapshot(current: ClubRoundState, incoming: ClubRoundState
   if (!current || !incoming) return false;
   // A provisional cold join has no host and always yields to a real room.
   if (!current.hostSeatId && incoming.hostSeatId) return true;
+  // Epoch fencing outranks revision: a stale host's snapshot can never win.
+  const currentEpoch = Math.max(0, Math.round(Number(current.hostEpoch) || 0));
+  const incomingEpoch = Math.max(0, Math.round(Number(incoming.hostEpoch) || 0));
+  if (incomingEpoch !== currentEpoch) return incomingEpoch > currentEpoch;
   if (incoming.revision !== current.revision) return incoming.revision > current.revision;
   if (incoming.participants.length !== current.participants.length) return incoming.participants.length > current.participants.length;
   return incoming.updatedAtMs > current.updatedAtMs;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  displaySecond, elapsedWithMonotonic, estimateServerOffset, pauseTimer, rebase, remainingWithMonotonic,
+  computeElapsedMs, computeRemainingSeconds, displaySecond, elapsedWithMonotonic, estimateServerOffset, pauseTimer, rebase, remainingWithMonotonic,
   resumeTimer, serverTimeAt, startTimer,
 } from '../src/lib/club/timerSync.ts';
 
@@ -68,4 +68,21 @@ test('the countdown second is stable across sub-second ticks', () => {
   assert.equal(displaySecond(timer, 500), 420);
   assert.equal(displaySecond(timer, 1_000), 419);
   assert.equal(displaySecond(timer, 420_500), 0);
+});
+
+test('computeRemainingSeconds maps a skewed device clock onto the shared anchor', () => {
+  const anchor = { anchorServerMs: SERVER, elapsedAtAnchorMs: 10_000, running: true, speakerId: 'seat-prop', maxSeconds: 420 };
+  // Two pages opened at different times have different monotonic origins and a
+  // different server-minus-mono offset; both must show the same second.
+  const early = { mono: 5_000, offset: SERVER - 5_000 };
+  const late = { mono: 9_000, offset: SERVER - 9_000 };
+  assert.equal(computeRemainingSeconds(anchor, early.mono, early.offset), 410);
+  assert.equal(computeRemainingSeconds(anchor, late.mono, late.offset), 410);
+  assert.equal(computeElapsedMs(anchor, early.mono, early.offset), 10_000);
+  // A paused anchor ignores advancing time entirely.
+  const paused = { ...anchor, running: false };
+  assert.equal(computeRemainingSeconds(paused, early.mono + 60_000, early.offset), 410);
+  assert.equal(computeRemainingSeconds(undefined, 0, 0), 0);
+  // A hostile anchor can never produce a negative countdown.
+  assert.equal(computeRemainingSeconds({ ...anchor, elapsedAtAnchorMs: 999_999_999, running: false }, 0, 0), 0);
 });

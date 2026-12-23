@@ -104,3 +104,29 @@ export function serverTimeAt(monotonicNowMs: number, anchorMonoMs: number, ancho
 export function displaySecond(timer: AnchoredTimer, monotonicNowMs: number): number {
   return Math.ceil(remainingWithMonotonic(timer, monotonicNowMs) / 1000);
 }
+
+/**
+ * Remaining seconds for a replicated anchor.
+ *
+ * `clockOffsetMs` maps this page's monotonic clock onto server time
+ * (`serverNow = monotonicNow + clockOffsetMs`). Two devices with a five-second
+ * wall-clock skew therefore agree to the second: the anchor is server time and
+ * the delta is monotonic.
+ */
+export function computeRemainingSeconds(anchor: TimerAnchor | null | undefined, monotonicNowMs: number, clockOffsetMs: number): number {
+  if (!anchor) return 0;
+  const serverNowMs = finite(monotonicNowMs) + finite(clockOffsetMs);
+  const elapsedMs = anchor.running
+    ? finite(anchor.elapsedAtAnchorMs) + Math.max(0, serverNowMs - finite(anchor.anchorServerMs))
+    : finite(anchor.elapsedAtAnchorMs);
+  return Math.max(0, Math.ceil((finite(anchor.maxSeconds) * 1000 - elapsedMs) / 1000));
+}
+
+/** Elapsed milliseconds for the same anchor; overtime is intentionally unbounded. */
+export function computeElapsedMs(anchor: TimerAnchor | null | undefined, monotonicNowMs: number, clockOffsetMs: number): number {
+  if (!anchor) return 0;
+  const serverNowMs = finite(monotonicNowMs) + finite(clockOffsetMs);
+  return Math.max(0, anchor.running
+    ? finite(anchor.elapsedAtAnchorMs) + Math.max(0, serverNowMs - finite(anchor.anchorServerMs))
+    : finite(anchor.elapsedAtAnchorMs));
+}

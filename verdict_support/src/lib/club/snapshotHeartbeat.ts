@@ -86,6 +86,15 @@ const canonicalTimer = (state: ClubRoundState): unknown => ({
   segmentIndex: state.timer.segmentIndex,
   startedAtMs: state.timer.startedAtMs,
   elapsedMs: state.timer.elapsedMs,
+  ...(state.timer.anchor ? {
+    anchor: {
+      anchorServerMs: state.timer.anchor.anchorServerMs,
+      elapsedAtAnchorMs: state.timer.anchor.elapsedAtAnchorMs,
+      running: state.timer.anchor.running,
+      speakerId: state.timer.anchor.speakerId,
+      maxSeconds: state.timer.anchor.maxSeconds,
+    },
+  } : {}),
 });
 
 const bucketPayloads = (state: ClubRoundState): Record<HeartbeatBucket, unknown> => ({
