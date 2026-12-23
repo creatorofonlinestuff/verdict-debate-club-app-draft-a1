@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  displaySecond, elapsedWithMonotonic, estimateServerOffset, pauseTimer, rebase, remainingWithMonotonic,
+  resumeTimer, serverTimeAt, startTimer,
+} from '../src/lib/club/timerSync.ts';
+
+const SERVER = 1_700_000_000_000;
+
+test('elapsed time advances on the monotonic clock and never goes backwards', () => {
+  const timer = startTimer({ serverNowMs: SERVER, speakerId: 'seat-prop', maxSeconds: 420, monotonicNowMs: 1_000 });
+  assert.equal(elapsedWithMonotonic(timer, 1_000), 0);
+  assert.equal(elapsedWithMonotonic(timer, 5_000), 4_000);
+  assert.equal(elapsedWithMonotonic(timer, 500), 0, 'a backwards reading cannot rewind the timer');
+  assert.equal(remainingWithMonotonic(timer, 5_000), 416_000);
+});
+
+test('pause banks the elapsed time and resume continues from it', () => {
+  let timer = startTimer({ serverNowMs: SERVER, speakerId: 'seat-prop', maxSeconds: 420, monotonicNowMs: 0 });
+  timer = { ...timer, monoAtAnchorMs: 0 };
+  assert.equal(elapsedWithMonotonic(timer, 4_000), 4_000);
+  const paused = pauseTimer(timer, 4_000, SERVER + 4_000);
+  assert.equal(paused.anchor.running, false);
+  assert.equal(paused.anchor.elapsedAtAnchorMs, 4_000);
+  assert.equal(elapsedWithMonotonic(paused, 9_000), 4_000, 'a paused clock ignores monotonic time');
+  const resumed = resumeTimer(paused, 9_000, SERVER + 9_000);
+  assert.equal(resumed.anchor.running, true);
+  assert.equal(elapsedWithMonotonic(resumed, 10_000), 5_000);
+});
+
+test('rebase clamps hostile anchors instead of producing a negative clock', () => {
+  const timer = startTimer({ serverNowMs: SERVER, speakerId: 'seat-prop', maxSeconds: 420, monotonicNowMs: 0 });
+  const rebased = rebase(timer, { ...timer.anchor, elapsedAtAnchorMs: -5_000 }, -100);
+  assert.equal(rebased.anchor.elapsedAtAnchorMs, 0);
+  assert.equal(rebased.monoAtAnchorMs, 0);
+  assert.equal(elapsedWithMonotonic(rebased, 1_000), 1_000);
+});
+
+test('the offset estimate favours the lowest-RTT sample and tolerates junk', () => {
+  assert.deepEqual(estimateServerOffset([]), { offsetMs: 0, rttMs: 0 });
+  const one = estimateServerOffset([{ sentAtMs: 1_000, receivedAtMs: 1_200, serverMs: 5_000 }]);
+  assert.deepEqual(one, { offsetMs: 3_900, rttMs: 200 });
+  const skewed = estimateServerOffset([
+    { sentAtMs: 1_000, receivedAtMs: 3_000, serverMs: 9_000 }, // 2s RTT, distorted
+    { sentAtMs: 1_000, receivedAtMs: 1_100, serverMs: 5_000 }, // 100ms RTT, trustworthy
+  ]);
+  assert.deepEqual(skewed, { offsetMs: 3_950, rttMs: 100 });
+  const junk = estimateServerOffset([{ sentAtMs: Number.NaN, receivedAtMs: 1, serverMs: 2 }]);
+  assert.deepEqual(junk, { offsetMs: 0, rttMs: 0 });
+});
+
+test('two devices with a 5s wall-clock skew agree within 50ms', () => {
+  const rtt = 120;
+  const serverAtPing = SERVER + 60;
+  const device = (skewMs: number) => {
+    const sent = SERVER + skewMs;
+    const received = sent + rtt;
+    const { offsetMs } = estimateServerOffset([{ sentAtMs: sent, receivedAtMs: received, serverMs: serverAtPing }]);
+    const anchorServer = sent + offsetMs; // what the device believes "now" is
+    return serverTimeAt(0, 0, anchorServer);
+  };
+  assert.ok(Math.abs(device(-5_000) - device(5_000)) <= 50);
+});
+
+test('the countdown second is stable across sub-second ticks', () => {
+  const timer = startTimer({ serverNowMs: SERVER, speakerId: 'seat-prop', maxSeconds: 420, monotonicNowMs: 0 });
+  assert.equal(displaySecond(timer, 0), 420);
+  assert.equal(displaySecond(timer, 500), 420);
+  assert.equal(displaySecond(timer, 1_000), 419);
+  assert.equal(displaySecond(timer, 420_500), 0);
+});

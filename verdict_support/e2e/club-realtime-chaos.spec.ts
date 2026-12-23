@@ -127,7 +127,7 @@ test.describe('club realtime chaos across four signed-in contexts', () => {
       await chair.getByRole('button', { name: /Start live round/i }).click();
       // The phase change crosses the Realtime channel before the live controls
       // render; wait for it explicitly instead of racing the socket.
-      await expect(prop.locator('.club-header')).toContainText('Supabase Realtime', { timeout: 30_000 });
+      await expect(prop.locator('.club-header')).toContainText('Live · Synced', { timeout: 30_000 });
       await expect(prop.locator('.club-room-head')).toContainText('LIVE', { timeout: 30_000 });
       await expect(prop.getByRole('button', { name: /Offer a point of information/i })).toBeVisible({ timeout: 30_000 });
 

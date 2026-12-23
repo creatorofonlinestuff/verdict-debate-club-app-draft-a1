@@ -75,9 +75,23 @@ export function ClubRoom() {
   const [ballot, setBallot] = useState<Ballot | null>(null);
   const [panelDrafts, setPanelDrafts] = useState<Record<string, ClubPanelBallot>>({});
   const [panelBlocked, setPanelBlocked] = useState('');
+  const [online, setOnline] = useState(() => typeof navigator === 'undefined' || navigator.onLine !== false);
   const roundRef = useRef(round);
   const transportRef = useRef<ClubTransport | null>(null);
   const opRef = useRef({ seq: 0, lamport: 1 });
+
+  // Browser connectivity drives the calm status pill even when the transport
+  // (a same-browser BroadcastChannel) keeps working offline.
+  useEffect(() => {
+    const up = () => setOnline(true);
+    const down = () => setOnline(false);
+    window.addEventListener('online', up);
+    window.addEventListener('offline', down);
+    return () => {
+      window.removeEventListener('online', up);
+      window.removeEventListener('offline', down);
+    };
+  }, []);
 
   // Local-only diagnostics for the reconnection audit (channel counts, no payloads).
   useEffect(() => {
@@ -444,9 +458,12 @@ export function ClubRoom() {
 
   const canManage = Boolean(round && (round.hostSeatId === seat.id || mySeat?.role === 'chair' || mySeat?.role === 'wing'));
   const pendingPois = round?.pois.filter(poi => poi.status === 'pending') ?? [];
-  const transportLabel = status === 'connected'
-    ? supabase && session ? 'Supabase Realtime' : 'Local room · same browser'
-    : status === 'connecting' ? 'Connecting…' : 'Offline · queued locally';
+  // Plain-English states only: transport and sync internals stay out of the UI.
+  const transportLabel = !online
+    ? 'Offline — changes saved on device'
+    : status === 'connected'
+      ? 'Live · Synced'
+      : status === 'connecting' ? 'Reconnecting…' : 'Offline — changes saved on device';
 
   return <div className="club-shell">
     <header className="club-header">
