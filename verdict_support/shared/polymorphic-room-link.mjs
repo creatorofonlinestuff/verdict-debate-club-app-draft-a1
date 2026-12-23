@@ -17,7 +17,7 @@
 // this exact verifier. SHA-256 and HMAC are implemented here (FIPS 180-4 /
 // RFC 2104) because shared/ code cannot import TypeScript from src/lib.
 
-export const ROOM_ROLES = Object.freeze(['og', 'oo', 'cg', 'co', 'judge-chair', 'judge-wing', 'tab']);
+export const ROOM_ROLES = Object.freeze(['og', 'oo', 'cg', 'co', 'judge-chair', 'judge-wing', 'tab', 'spectator']);
 
 export const ROLE_ALIASES = Object.freeze({
   og: 'opening-government',
@@ -27,6 +27,16 @@ export const ROLE_ALIASES = Object.freeze({
   'judge-chair': 'chair',
   'judge-wing': 'wing',
   tab: 'tab-desk',
+  spectator: 'observer',
+});
+
+/** Strict capability families: a judge token can never act as a debater. */
+export const ROLE_FAMILIES = Object.freeze({
+  debater: Object.freeze(['og', 'oo', 'cg', 'co']),
+  judge: Object.freeze(['judge-chair', 'judge-wing']),
+  chair: Object.freeze(['judge-chair']),
+  tab: Object.freeze(['tab']),
+  spectator: Object.freeze(['og', 'oo', 'cg', 'co', 'judge-chair', 'judge-wing', 'tab', 'spectator']),
 });
 
 export const CAPABILITY_VERSION = 1;
@@ -156,6 +166,34 @@ export function constantTimeEqual(left, right) {
     difference |= (a.charCodeAt(index) || 0) ^ (b.charCodeAt(index) || 0);
   }
   return difference === 0;
+}
+
+/**
+ * Percent-decode without ever throwing: malformed sequences (%E0%A4%A, %ZZ,
+ * truncated UTF-8, null bytes) return null so a resolver can answer with a
+ * clean 404 instead of an unhandled URIError.
+ */
+export function safeDecodeURIComponent(value) {
+  const raw = String(value ?? '');
+  if (raw.includes('\0') || /%00/i.test(raw)) return null;
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Strict role capability isolation. A token minted for one family never
+ * authorises another: a judge capability cannot act as a debater, a spectator
+ * cannot open a judge ballot, and only a chair token satisfies a chair action.
+ */
+export function capabilityAllowsRole(capabilityRole, requiredRole) {
+  const role = String(capabilityRole ?? '');
+  const required = String(requiredRole ?? '');
+  if (!ROOM_ROLES.includes(role)) return false;
+  const family = ROLE_FAMILIES[required];
+  return family ? family.includes(role) : false;
 }
 
 // ---------------------------------------------------------------------------
@@ -300,9 +338,23 @@ export function verifyRoomCapability(token, secret, now = Date.now()) {
 export function buildRoomHeaders() {
   return {
     'Referrer-Policy': 'no-referrer',
-    'Cache-Control': 'no-store',
+    'Cache-Control': 'no-store, no-cache, must-revalidate',
     'X-Robots-Tag': 'noindex, nofollow',
     'X-Content-Type-Options': 'nosniff',
+  };
+}
+
+/**
+ * Uniform neutral 404 for invalid, expired, revoked or tampered capability
+ * paths. It is byte-identical for every rejection reason so an attacker cannot
+ * use the response as an oracle, and it carries the same anti-cache /
+ * anti-index headers as a resolved room.
+ */
+export function neutralCapabilityResponse() {
+  return {
+    status: 404,
+    body: { error: 'Not found' },
+    headers: buildRoomHeaders(),
   };
 }
 
@@ -318,13 +370,12 @@ export function resolvePolymorphicRoomPath(path, secret, now = Date.now()) {
   const clean = String(path ?? '').split('?')[0].split('#')[0].replace(/\/+$/, '');
   const canonical = /^\/room\/([^/]+)$/.exec(clean);
   if (canonical) {
-    let roomId;
-    try {
-      roomId = decodeURIComponent(canonical[1]);
-    } catch {
-      // Malformed percent-encoding is an invalid link, not a server error.
-      return null;
-    }
+    // Malformed percent-encoding, null bytes and (double-encoded) traversal
+    // are invalid links, not server errors.
+    const roomId = safeDecodeURIComponent(canonical[1]);
+    if (roomId === null) return null;
+    if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(roomId)) return null;
+    if (roomId.includes('..') || /%2e|%2f|%5c|%00/i.test(roomId)) return null;
     return {
       roomId,
       role: null,

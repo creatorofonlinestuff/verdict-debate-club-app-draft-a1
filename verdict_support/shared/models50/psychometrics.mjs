@@ -50,18 +50,14 @@ export function bradleyTerryDavidson(matches, options = {}) {
   const nu = clamp(finite(options.tieNu, 1), 0.01, 10);
   const learningRate = clamp(finite(options.learningRate, 0.08), 1e-4, 1);
   const l2 = clamp(finite(options.l2, 0.01), 0, 1);
-  let theta = new Array(n).fill(0);
-  let logLikelihood = 0;
-  let converged = false;
-  let iterations = 0;
-  for (; iterations < 600; iterations += 1) {
+  const evaluate = (params) => {
     const gradient = new Array(n).fill(0);
-    logLikelihood = 0;
+    let likelihood = 0;
     for (const entry of clean) {
       const ia = index.get(entry.a);
       const ib = index.get(entry.b);
-      const ta = theta[ia];
-      const tb = theta[ib];
+      const ta = params[ia];
+      const tb = params[ib];
       const ea = Math.exp(ta);
       const eb = Math.exp(tb);
       const et = nu * Math.exp((ta + tb) / 2);
@@ -70,33 +66,54 @@ export function bradleyTerryDavidson(matches, options = {}) {
       const db = eb / denom;
       const dt = et / denom;
       if (entry.outcome === 'a') {
-        logLikelihood += Math.log(Math.max(da, 1e-12));
+        likelihood += Math.log(Math.max(da, 1e-12));
         gradient[ia] += 1 - da;
         gradient[ib] -= db;
       } else if (entry.outcome === 'b') {
-        logLikelihood += Math.log(Math.max(db, 1e-12));
+        likelihood += Math.log(Math.max(db, 1e-12));
         gradient[ia] -= da;
         gradient[ib] += 1 - db;
       } else {
-        logLikelihood += Math.log(Math.max(dt, 1e-12));
+        likelihood += Math.log(Math.max(dt, 1e-12));
         gradient[ia] += 0.5 - da;
         gradient[ib] += 0.5 - db;
       }
     }
-    logLikelihood -= l2 * sum(theta.map(value => value * value));
-    let delta = 0;
-    const next = theta.map((value, player) => {
-      const step = (gradient[player] / Math.max(1, clean.length)) - l2 * value;
-      const updated = value + learningRate * step;
-      delta = Math.max(delta, Math.abs(updated - value));
-      return updated;
-    });
-    const center = mean(next);
-    theta = next.map(value => value - center);
+    likelihood -= l2 * sum(params.map(value => value * value));
+    for (let player = 0; player < n; player += 1) gradient[player] -= 2 * l2 * params[player];
+    return { likelihood, gradient };
+  };
+  // Log-abilities are clamped to [-10, 10] and a backtracking line search
+  // guarantees the log-likelihood never decreases between iterations.
+  let theta = new Array(n).fill(0);
+  let current = evaluate(theta);
+  let monotone = true;
+  let converged = false;
+  let iterations = 0;
+  for (; iterations < 600; iterations += 1) {
+    const direction = current.gradient.map(value => value / Math.max(1, clean.length));
+    let step = learningRate;
+    let candidate = theta.map((value, player) => clamp(value + step * direction[player], -10, 10));
+    let next = evaluate(candidate);
+    let attempts = 0;
+    while (next.likelihood < current.likelihood - 1e-12 && attempts < 24) {
+      step /= 2;
+      attempts += 1;
+      candidate = theta.map((value, player) => clamp(value + step * direction[player], -10, 10));
+      next = evaluate(candidate);
+    }
+    // Centering all log-abilities is a likelihood-preserving symmetry.
+    const center = mean(candidate);
+    candidate = candidate.map(value => clamp(value - center, -10, 10));
+    next = evaluate(candidate);
+    if (next.likelihood < current.likelihood - 1e-9) monotone = false;
+    const delta = Math.max(...candidate.map((value, player) => Math.abs(value - theta[player])));
+    theta = candidate;
+    current = next;
     if (delta < 1e-11) { converged = true; iterations += 1; break; }
   }
   const ratings = Object.fromEntries(players.map((id, position) => [id, round(Math.exp(theta[position]))]));
-  return { ratings, logLikelihood: round(logLikelihood), iterations, converged, players: n };
+  return { ratings, logLikelihood: round(current.likelihood), iterations, converged, monotone, players: n };
 }
 
 // ---------------------------------------------------------------------------
@@ -125,46 +142,84 @@ export function judgeIrt2pl(responses, options = {}) {
   if (!teams.length || !judges.length) return { ability: {}, harshness: {}, discrimination: {}, logLikelihood: 0, iterations: 0 };
   const teamIndex = new Map(teams.map((id, position) => [id, position]));
   const judgeIndex = new Map(judges.map((id, position) => [id, position]));
-  const theta = new Array(teams.length).fill(0);
-  const alpha = new Array(judges.length).fill(0);
-  const rawBeta = new Array(judges.length).fill(0);
+  const THETA_BOUND = 10;
+  const ALPHA_BOUND = 10;
+  const RAW_BETA_MIN = Math.log(0.05);
+  const RAW_BETA_MAX = Math.log(8);
+  let theta = new Array(teams.length).fill(0);
+  let alpha = new Array(judges.length).fill(0);
+  let rawBeta = new Array(judges.length).fill(0);
   const learningRate = clamp(finite(options.learningRate, 0.08), 1e-4, 1);
   const l2 = clamp(finite(options.l2, 0.02), 0, 1);
-  let logLikelihood = 0;
-  let iterations = 0;
-  for (; iterations < 500; iterations += 1) {
+  const evaluate = (thetaValues, alphaValues, betaValues) => {
     const gradTheta = new Array(teams.length).fill(0);
     const gradAlpha = new Array(judges.length).fill(0);
     const gradBeta = new Array(judges.length).fill(0);
-    logLikelihood = 0;
+    let likelihood = 0;
     for (const entry of clean) {
       const i = teamIndex.get(entry.teamId);
       const j = judgeIndex.get(entry.judgeId);
-      const beta = Math.exp(rawBeta[j]);
-      const z = beta * (theta[i] - alpha[j]);
+      const beta = Math.exp(betaValues[j]);
+      const z = beta * (thetaValues[i] - alphaValues[j]);
       const p = 1 / (1 + Math.exp(-clamp(z, -40, 40)));
       const residual = entry.score - p;
-      logLikelihood += entry.score * Math.log(Math.max(p, 1e-12)) + (1 - entry.score) * Math.log(Math.max(1 - p, 1e-12));
+      likelihood += entry.score * Math.log(Math.max(p, 1e-12)) + (1 - entry.score) * Math.log(Math.max(1 - p, 1e-12));
       gradTheta[i] += beta * residual;
       gradAlpha[j] -= beta * residual;
-      gradBeta[j] += beta * (theta[i] - alpha[j]) * residual;
+      gradBeta[j] += beta * (thetaValues[i] - alphaValues[j]) * residual;
     }
-    logLikelihood -= l2 * (sum(theta.map(value => value * value)) + sum(alpha.map(value => value * value)) + sum(rawBeta.map(value => value * value)));
-    const scale = Math.max(1, clean.length);
-    for (let i = 0; i < theta.length; i += 1) theta[i] += learningRate * (gradTheta[i] / scale - l2 * theta[i]);
-    for (let j = 0; j < alpha.length; j += 1) {
-      alpha[j] += learningRate * (gradAlpha[j] / scale - l2 * alpha[j]);
-      rawBeta[j] = clamp(rawBeta[j] + learningRate * (gradBeta[j] / scale - l2 * rawBeta[j]), -3, 3);
+    likelihood -= l2 * (sum(thetaValues.map(value => value * value)) + sum(alphaValues.map(value => value * value)) + sum(betaValues.map(value => value * value)));
+    for (let i = 0; i < thetaValues.length; i += 1) gradTheta[i] -= 2 * l2 * thetaValues[i];
+    for (let j = 0; j < alphaValues.length; j += 1) {
+      gradAlpha[j] -= 2 * l2 * alphaValues[j];
+      gradBeta[j] -= 2 * l2 * betaValues[j];
     }
-    const center = mean(theta);
-    for (let i = 0; i < theta.length; i += 1) theta[i] -= center;
+    return { likelihood, gradTheta, gradAlpha, gradBeta };
+  };
+  // Discrimination is clamped to [0.05, 8] and log-abilities to [-10, 10];
+  // the backtracking line search makes the log-likelihood monotone.
+  let current = evaluate(theta, alpha, rawBeta);
+  const scale = Math.max(1, clean.length);
+  let monotone = true;
+  let iterations = 0;
+  for (; iterations < 500; iterations += 1) {
+    let step = learningRate;
+    let accepted = null;
+    for (let attempt = 0; attempt < 24; attempt += 1) {
+      const candidateTheta = theta.map((value, i) => clamp(value + step * (current.gradTheta[i] / scale), -THETA_BOUND, THETA_BOUND));
+      const candidateAlpha = alpha.map((value, j) => clamp(value + step * (current.gradAlpha[j] / scale), -ALPHA_BOUND, ALPHA_BOUND));
+      const candidateBeta = rawBeta.map((value, j) => clamp(value + step * (current.gradBeta[j] / scale), RAW_BETA_MIN, RAW_BETA_MAX));
+      // Shifting theta and alpha together leaves every z unchanged.
+      const center = mean(candidateTheta);
+      const centeredTheta = candidateTheta.map(value => value - center);
+      const centeredAlpha = candidateAlpha.map(value => clamp(value - center, -ALPHA_BOUND, ALPHA_BOUND));
+      const evaluated = evaluate(centeredTheta, centeredAlpha, candidateBeta);
+      if (evaluated.likelihood >= current.likelihood - 1e-12) {
+        accepted = { theta: centeredTheta, alpha: centeredAlpha, rawBeta: candidateBeta, evaluated };
+        break;
+      }
+      step /= 2;
+    }
+    if (!accepted) break;
+    const delta = Math.max(
+      ...accepted.theta.map((value, i) => Math.abs(value - theta[i])),
+      ...accepted.alpha.map((value, j) => Math.abs(value - alpha[j])),
+      ...accepted.rawBeta.map((value, j) => Math.abs(value - rawBeta[j])),
+    );
+    if (accepted.evaluated.likelihood < current.likelihood - 1e-9) monotone = false;
+    theta = accepted.theta;
+    alpha = accepted.alpha;
+    rawBeta = accepted.rawBeta;
+    current = accepted.evaluated;
+    if (delta < 1e-10) { iterations += 1; break; }
   }
   return {
     ability: Object.fromEntries(teams.map((id, position) => [id, round(theta[position])])),
     harshness: Object.fromEntries(judges.map((id, position) => [id, round(alpha[position])])),
     discrimination: Object.fromEntries(judges.map((id, position) => [id, round(Math.exp(rawBeta[position]))])),
-    logLikelihood: round(logLikelihood),
+    logLikelihood: round(current.likelihood),
     iterations,
+    monotone,
   };
 }
 
@@ -189,9 +244,9 @@ export function glicko2Update(player, opponents, options = {}) {
   const scale = 173.7178;
   const rating = finite(player?.rating, 1500);
   const rd = finite(player?.rd, 350);
-  const volatility = Math.max(1e-6, finite(player?.volatility, 0.06));
+  const volatility = Math.max(1e-9, finite(player?.volatility, 0.06));
   const mu = (rating - 1500) / scale;
-  const phi = rd / scale;
+  const phi = Math.max(1e-9, rd / scale);
   const games = (Array.isArray(opponents) ? opponents : []).filter(isRecord).map(entry => ({
     mu: (finite(entry.rating, 1500) - 1500) / scale,
     phi: Math.max(0.01, finite(entry.rd, 350) / scale),
@@ -233,26 +288,27 @@ export function glicko2Update(player, opponents, options = {}) {
   if (delta * delta > phi * phi + v) B = Math.log(delta * delta - phi * phi - v);
   else {
     let k = 1;
-    while (f(a - k * tau) < 0) k += 1;
+    while (f(a - k * tau) < 0 && k < 100) k += 1;
     B = a - k * tau;
   }
   let fA = f(A);
   let fB = f(B);
-  for (let iteration = 0; iteration < 100 && Math.abs(B - A) > 1e-6; iteration += 1) {
+  // Illinois algorithm: deterministic bracket, tolerance 1e-10, <= 100 steps.
+  for (let iteration = 0; iteration < 100 && Math.abs(B - A) > 1e-10; iteration += 1) {
     const C = A + ((A - B) * fA) / (fB - fA);
     const fC = f(C);
     if (fC * fB < 0) { A = B; fA = fB; } else fA /= 2;
     B = C;
     fB = fC;
   }
-  const sigmaPrime = Math.exp(A / 2);
+  const sigmaPrime = Math.max(1e-9, Math.exp(A / 2));
   const phiStar = Math.sqrt(phi * phi + sigmaPrime * sigmaPrime);
   const phiPrime = 1 / Math.sqrt(1 / (phiStar * phiStar) + 1 / v);
   const muPrime = mu + phiPrime * phiPrime * deltaSum;
   return {
     rating: round(muPrime * scale + 1500, 2),
     rd: round(phiPrime * scale, 2),
-    volatility: round(sigmaPrime, 6),
+    volatility: round(sigmaPrime, 9),
     ratingDelta: round((muPrime - mu) * scale, 2),
     rdDelta: round((phiPrime - phi) * scale, 2),
     games: games.length,
@@ -345,14 +401,14 @@ export function trueSkillDecomposition(matches, options = {}) {
         const muDelta = sign * (player.sigma ** 2 / c) * v;
         const sigmaFactor = Math.max(0.0001, 1 - (player.sigma ** 2 / c2) * w);
         player.mu += muDelta;
-        player.sigma *= Math.sqrt(sigmaFactor);
+        player.sigma = Math.max(1e-6, player.sigma * Math.sqrt(sigmaFactor));
       };
       for (const player of playersA) apply(player, 1);
       for (const player of playersB) apply(player, -1);
       synA.mu += (synA.sigma ** 2 / c) * v;
-      synA.sigma *= Math.sqrt(Math.max(0.0001, 1 - (synA.sigma ** 2 / c2) * w));
+      synA.sigma = Math.max(1e-6, synA.sigma * Math.sqrt(Math.max(0.0001, 1 - (synA.sigma ** 2 / c2) * w)));
       synB.mu -= (synB.sigma ** 2 / c) * v;
-      synB.sigma *= Math.sqrt(Math.max(0.0001, 1 - (synB.sigma ** 2 / c2) * w));
+      synB.sigma = Math.max(1e-6, synB.sigma * Math.sqrt(Math.max(0.0001, 1 - (synB.sigma ** 2 / c2) * w)));
       synA.games += 1;
       synB.games += 1;
       if (sweep === 0) for (const player of [...playersA, ...playersB]) player.games += 1;
@@ -642,12 +698,26 @@ export function swissBlossomPairing(teams, options = {}) {
   })).filter(entry => entry.id);
   clean.sort((left, right) => right.power - left.power || compareStrings(left.id, right.id));
   const n = clean.length;
-  if (n < 2) return { pairs: [], bye: n ? clean[0].id : null, threshold: 0, maxSpread: 0 };
+  if (n < 2) return { pairs: [], bye: n ? clean[0].id : null, threshold: 0, maxSpread: 0, repeatPairings: 0 };
+  const pairKey = (a, b) => (a < b ? `${a}:${b}` : `${b}:${a}`);
+  const previousPairs = new Set();
+  for (const entry of Array.isArray(options.previousPairs) ? options.previousPairs : []) {
+    const pair = Array.isArray(entry) ? entry : isRecord(entry) ? [entry.a ?? entry.teamA, entry.b ?? entry.teamB] : [];
+    const a = String(pair[0] ?? '').trim();
+    const b = String(pair[1] ?? '').trim();
+    if (a && b && a !== b) previousPairs.add(pairKey(a, b));
+  }
+  const previousByes = new Set((Array.isArray(options.previousByes) ? options.previousByes : []).map(String));
   const odd = n % 2 === 1;
   const byeIndex = odd
     ? (() => {
       const requested = options.byeId ? clean.findIndex(entry => entry.id === String(options.byeId)) : -1;
-      return requested >= 0 ? requested : n - 1;
+      if (requested >= 0) return requested;
+      const eligible = clean.map((entry, index) => ({ entry, index })).filter(({ entry }) => !previousByes.has(entry.id));
+      const pool = eligible.length ? eligible : clean.map((entry, index) => ({ entry, index }));
+      let chosen = pool[0];
+      for (const item of pool) if (item.entry.power < chosen.entry.power) chosen = item;
+      return chosen.index;
     })()
     : -1;
   const active = clean.filter((_, index) => index !== byeIndex);
@@ -655,22 +725,31 @@ export function swissBlossomPairing(teams, options = {}) {
   const diffs = [];
   for (let i = 0; i < m; i += 1) for (let j = i + 1; j < m; j += 1) diffs.push(Math.abs(active[i].power - active[j].power));
   const candidates = [...new Set(diffs.map(value => round(value)))].sort((left, right) => left - right);
-  const matchingAt = threshold => blossomMaximumMatching(m, (() => {
+  const matchingAt = (threshold, forbidRepeats) => {
     const edges = [];
-    for (let i = 0; i < m; i += 1) for (let j = i + 1; j < m; j += 1) {
-      if (Math.abs(active[i].power - active[j].power) <= threshold + 1e-9) edges.push({ a: i, b: j });
+    for (let i = 0; i < m; i += 1) {
+      for (let j = i + 1; j < m; j += 1) {
+        if (Math.abs(active[i].power - active[j].power) > threshold + 1e-9) continue;
+        if (forbidRepeats && previousPairs.has(pairKey(active[i].id, active[j].id))) continue;
+        edges.push({ a: i, b: j });
+      }
     }
-    return edges;
-  })());
-  let low = 0;
-  let high = candidates.length - 1;
-  let best = candidates.length ? candidates[candidates.length - 1] : 0;
-  while (low <= high) {
-    const middle = Math.floor((low + high) / 2);
-    const threshold = candidates[middle];
-    if (matchingAt(threshold).cardinality === Math.floor(m / 2)) { best = threshold; high = middle - 1; } else low = middle + 1;
-  }
-  const result = matchingAt(best);
+    return blossomMaximumMatching(m, edges);
+  };
+  const solve = forbidRepeats => {
+    let low = 0;
+    let high = candidates.length - 1;
+    let best = candidates.length ? candidates[candidates.length - 1] : 0;
+    while (low <= high) {
+      const middle = Math.floor((low + high) / 2);
+      if (matchingAt(candidates[middle], forbidRepeats).cardinality === Math.floor(m / 2)) { best = candidates[middle]; high = middle - 1; } else low = middle + 1;
+    }
+    return { best, result: matchingAt(best, forbidRepeats) };
+  };
+  // Prefer fresh pairings; only allow repeats when no perfect matching exists.
+  let solved = solve(previousPairs.size > 0);
+  if (solved.result.cardinality !== Math.floor(m / 2) && previousPairs.size > 0) solved = solve(false);
+  const { best, result } = solved;
   const pairs = result.pairs.map(pair => ({
     a: active[pair.a].id,
     b: active[pair.b].id,
@@ -682,6 +761,7 @@ export function swissBlossomPairing(teams, options = {}) {
     threshold: round(best),
     maxSpread: pairs.length ? Math.max(...pairs.map(pair => pair.spread)) : 0,
     perfect: result.cardinality === Math.floor(m / 2),
+    repeatPairings: pairs.filter(pair => previousPairs.has(pairKey(pair.a, pair.b))).length,
   };
 }
 

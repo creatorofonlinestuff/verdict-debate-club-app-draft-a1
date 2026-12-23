@@ -385,10 +385,46 @@ export function adaptivePrecisionBudget(workload, options = {}) {
     estimatedMs: round(estimatedMs),
     budgetMs,
     withinBudget: estimatedMs < budgetMs - 1e-9,
+    budgetExceeded: false,
     tier: iterations >= targetIterations ? 'full' : iterations >= 20 ? 'sampled' : 'minimal',
     costPerIteration: round(costPerIteration),
     workload: { nodes: round(nodes), edges: round(edges) },
     targetIterations,
+  };
+}
+
+/**
+ * Execute an iterative refinement under a wall-clock soft budget.
+ *
+ * Checks the monotonic clock before each step and stops at the last feasible
+ * iterate once elapsed time reaches the soft limit (budget - 2 ms by default),
+ * so a large graph can never stall the API or the UI past its window. Returns
+ * `budgetExceeded: true` when work was truncated. `now` is injectable so tests
+ * are deterministic instead of timing-dependent.
+ */
+export function runWithPrecisionBudget(iterations, step, options = {}) {
+  const maxIterations = Math.max(0, Math.trunc(finite(iterations, 0)));
+  const budgetMs = clamp(finite(options.budgetMs, 40), 1, 1000);
+  const softLimitMs = clamp(finite(options.softLimitMs, budgetMs - 2), 0, budgetMs);
+  const clock = typeof options.now === 'function'
+    ? options.now
+    : (typeof performance !== 'undefined' && typeof performance.now === 'function' ? () => performance.now() : () => 0);
+  const started = clock();
+  let completed = 0;
+  let lastFeasibleIterate = null;
+  if (typeof step === 'function') {
+    for (; completed < maxIterations; completed += 1) {
+      if (clock() - started >= softLimitMs) break;
+      lastFeasibleIterate = step(completed);
+    }
+  }
+  return {
+    completed,
+    iterations: maxIterations,
+    lastFeasibleIterate,
+    elapsedMs: round(Math.max(0, clock() - started)),
+    budgetMs,
+    budgetExceeded: completed < maxIterations,
   };
 }
 
@@ -430,17 +466,27 @@ export function kalmanClockSync(state, measurements, options = {}) {
       [FP[0][0] + dt * FP[0][1] + (q * dt ** 3) / 3, FP[0][1] + (q * dt ** 2) / 2],
       [FP[1][0] + (q * dt ** 2) / 2, FP[1][1] + q * dt],
     ];
-    // Update with H = [1, 0].
+    // Update with H = [1, 0] in Joseph form:
+    //   K  = P H^T S^-1,  S = H P H^T + R
+    //   P' = (I - K H) P (I - K H)^T + K R K^T
+    // The Joseph form is symmetric positive-definite by construction, so
+    // floating-point roundoff can never make the covariance indefinite.
     const innovationVariance = predictedCovariance[0][0] + r;
     const gain = [predictedCovariance[0][0] / innovationVariance, predictedCovariance[1][0] / innovationVariance];
     const innovation = measurement - predictedMean[0];
     x = [predictedMean[0] + gain[0] * innovation, predictedMean[1] + gain[1] * innovation];
-    P = [
-      [(1 - gain[0]) * predictedCovariance[0][0], (1 - gain[0]) * predictedCovariance[0][1]],
-      [predictedCovariance[1][0] - gain[1] * predictedCovariance[0][0], predictedCovariance[1][1] - gain[1] * predictedCovariance[0][1]],
+    const a0 = 1 - gain[0];
+    const a1 = -gain[1];
+    const ap00 = a0 * predictedCovariance[0][0];
+    const ap01 = a0 * predictedCovariance[0][1];
+    const ap10 = a1 * predictedCovariance[0][0] + predictedCovariance[1][0];
+    const ap11 = a1 * predictedCovariance[0][1] + predictedCovariance[1][1];
+    const joseph = [
+      [ap00 * a0 + r * gain[0] * gain[0], ap00 * a1 + ap01 + r * gain[0] * gain[1]],
+      [ap10 * a0 + r * gain[0] * gain[1], ap10 * a1 + ap11 + r * gain[1] * gain[1]],
     ];
-    const offDiagonal = (P[0][1] + P[1][0]) / 2;
-    P = [[Math.max(1e-9, P[0][0]), offDiagonal], [offDiagonal, Math.max(1e-9, P[1][1])]];
+    const offDiagonal = (joseph[0][1] + joseph[1][0]) / 2;
+    P = [[Math.max(1e-12, joseph[0][0]), offDiagonal], [offDiagonal, Math.max(1e-12, joseph[1][1])]];
     traceHistory.push(round(P[0][0] + P[1][1]));
   }
   return {

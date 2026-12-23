@@ -16,6 +16,8 @@
 
 export {
   BP_TEAMS,
+  EXACT_COALITION_PLAYER_LIMIT,
+  MAX_COALITION_PLAYERS,
   bpNashBestResponse,
   logitQRE,
   shapleyValue,

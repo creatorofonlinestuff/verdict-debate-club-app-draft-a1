@@ -14,6 +14,7 @@
 export {
   ROOM_ROLES,
   ROLE_ALIASES,
+  ROLE_FAMILIES,
   CAPABILITY_VERSION,
   DEFAULT_TTL_MS,
   MIN_SECRET_LENGTH,
@@ -21,7 +22,10 @@ export {
   verifyRoomCapability,
   resolvePolymorphicRoomPath,
   buildRoomHeaders,
+  neutralCapabilityResponse,
+  capabilityAllowsRole,
   constantTimeEqual,
+  safeDecodeURIComponent,
   sha256Hex,
   sha256Bytes,
   hmacSha256Hex,

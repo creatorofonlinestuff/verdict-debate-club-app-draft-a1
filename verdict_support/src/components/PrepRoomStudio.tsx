@@ -1,8 +1,13 @@
-import { useMemo, useState } from 'react';
-import { GitBranch, ShieldAlert, Sparkles, Swords, Target } from 'lucide-react';
+// Prep room studio: case tree, A2 blocks, the red-team review and the
+// interactive Barnes-Hut mind map.
+
+import { lazy, Suspense, useMemo, useState } from 'react';
+import { GitBranch, Network, ShieldAlert, Sparkles, Swords, Target } from 'lucide-react';
 import { buildCaseTree, redTeamCase, type PrepFormat, type PrepSide } from '../lib/casePrep';
 import { Badge, Tabs, TabsContent, TabsList, TabsTrigger } from './ui';
 import { CalcPopover } from './CalcPopover';
+
+const PrepStudioCanvas = lazy(() => import('./prep/PrepStudioCanvas'));
 
 const SAMPLE_MOTION = 'This House would make AI tutoring mandatory in public schools';
 
@@ -40,6 +45,7 @@ export function PrepRoomStudio() {
           <TabsTrigger value="tree"><GitBranch size={12} />Case tree</TabsTrigger>
           <TabsTrigger value="a2"><ShieldAlert size={12} />A2 blocks</TabsTrigger>
           <TabsTrigger value="red"><Swords size={12} />Red team</TabsTrigger>
+          <TabsTrigger value="map"><Network size={12} />Mind map</TabsTrigger>
         </TabsList>
 
         <TabsContent value="tree">
@@ -92,6 +98,12 @@ export function PrepRoomStudio() {
               <p className="prep-response"><b>Respond:</b> {attack.response}</p>
             </article>)}
           </div>
+        </TabsContent>
+
+        <TabsContent value="map">
+          <Suspense fallback={<p className="prep-lede" role="status">Loading the mind map…</p>}>
+            <PrepStudioCanvas key={`${motion}:${side}`} motion={motion} side={side} />
+          </Suspense>
         </TabsContent>
       </Tabs>
     </div>

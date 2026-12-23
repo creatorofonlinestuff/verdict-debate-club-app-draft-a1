@@ -169,9 +169,9 @@ export function powerIteration(matrix, options = {}) {
  *
  * Accepts `{ nodes, edges }`, a bare edge list, or `{ ids, edges }`. Nodes are
  * de-duplicated and sorted by id; edges keep the first occurrence of each
- * ordered pair (the larger weight wins), drop unknown endpoints and self-loops,
- * and are sorted for order-independent results. An optional `kind` on an edge
- * is preserved as a short string.
+ * ordered pair (the larger weight wins), drop unknown endpoints, self-loops and
+ * non-finite / non-positive capacities, and are sorted for order-independent
+ * results. An optional `kind` on an edge is preserved as a short string.
  */
 export function normalizeGraph(raw) {
   const source = isRecord(raw) ? raw : {};
@@ -188,7 +188,11 @@ export function normalizeGraph(raw) {
     const from = text(entry.from ?? entry.fromNodeId, 96);
     const to = text(entry.to ?? entry.toNodeId, 96);
     if (!from || !to || from === to || !ids.has(from) || !ids.has(to)) continue;
-    const weight = clamp(finite(entry.weight, 1), 0.0001, 1);
+    // Reject NaN, Infinity, negative and zero capacities: a malformed edge must
+    // never poison a spectral iteration or a min-cut residual.
+    const raw = Number(entry.weight ?? 1);
+    if (!Number.isFinite(raw) || raw <= 0) continue;
+    const weight = Math.min(1, raw);
     const key = `${from}->${to}`;
     const existing = byPair.get(key);
     if (existing) {

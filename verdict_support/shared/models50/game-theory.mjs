@@ -7,7 +7,12 @@
 // concession-and-crystallisation problems. These models make those trade-offs
 // explicit and computable.
 
-import { EPS, clamp, finite, isRecord, round, softmax, sum } from './_util.mjs';
+import { EPS, clamp, finite, isRecord, mulberry32, round, softmax, sum } from './_util.mjs';
+
+/** Exact bitmask enumeration is safe up to 16 players (2^16 = 65,536). */
+export const EXACT_COALITION_PLAYER_LIMIT = 16;
+/** JS bitwise masks are 32-bit, so sampled games stop at 30 players. */
+export const MAX_COALITION_PLAYERS = 30;
 
 export const BP_TEAMS = Object.freeze(['og', 'oo', 'cg', 'co']);
 const BP_BENCHES = Object.freeze({ og: 'opening', oo: 'opening', cg: 'closing', co: 'closing' });
@@ -179,30 +184,67 @@ const factorial = value => {
 };
 
 /**
- * Exact Shapley value over a cooperative game on `playerCount` players:
+ * Shapley value over a cooperative game:
  *
  *   phi_i = sum_{S subset N\{i}} |S|!(|N|-|S|-1)!/|N|! * [v(S u {i}) - v(S)]
  *
- * Enumerated over bitmasks (n <= 12). Efficiency holds by construction:
- * sum_i phi_i = v(N).
+ * Exact bitmask enumeration for n <= 16 (2^16 coalitions). Above that the
+ * multilinear extension is sampled with Owen's method - random permutations,
+ * each player credited its marginal contribution along the order - using a
+ * seeded mulberry32 PRNG, so n = 25 costs 25 x samples value calls instead of
+ * 33 million and never blocks the event loop. `exact` reports which path ran.
  */
-export function shapleyValue(playerCount, valueFn) {
-  const n = Math.min(12, Math.max(0, Math.trunc(finite(playerCount, 0))));
-  if (!n || typeof valueFn !== 'function') return { players: n, values: [], total: 0 };
-  const size = 1 << n;
-  const coalitionValues = new Array(size).fill(0);
-  for (let mask = 0; mask < size; mask += 1) coalitionValues[mask] = finite(valueFn(mask), 0);
+export function shapleyValue(playerCount, valueFn, options = {}) {
+  const n = Math.min(MAX_COALITION_PLAYERS, Math.max(0, Math.trunc(finite(playerCount, 0))));
+  if (!n || typeof valueFn !== 'function') return { players: n, values: [], total: 0, exact: true };
+  if (n <= EXACT_COALITION_PLAYER_LIMIT) {
+    const size = 1 << n;
+    const coalitionValues = new Array(size).fill(0);
+    for (let mask = 0; mask < size; mask += 1) coalitionValues[mask] = finite(valueFn(mask), 0);
+    const values = new Array(n).fill(0);
+    for (let mask = 0; mask < size; mask += 1) {
+      const members = popcount(mask);
+      const weight = (factorial(members) * factorial(n - members - 1)) / factorial(n);
+      if (!weight) continue;
+      for (let player = 0; player < n; player += 1) {
+        if (mask & (1 << player)) continue;
+        values[player] += weight * (coalitionValues[mask | (1 << player)] - coalitionValues[mask]);
+      }
+    }
+    return {
+      players: n,
+      values: values.map(value => round(value)),
+      total: round(sum(values)),
+      grandCoalition: round(coalitionValues[size - 1]),
+      exact: true,
+    };
+  }
+  const samples = clamp(Math.trunc(finite(options.samples, 1024)), 16, 20_000);
+  const random = mulberry32(finite(options.seed, 42));
   const values = new Array(n).fill(0);
-  for (let mask = 0; mask < size; mask += 1) {
-    const members = popcount(mask);
-    const weight = (factorial(members) * factorial(n - members - 1)) / factorial(n);
-    if (!weight) continue;
-    for (let player = 0; player < n; player += 1) {
-      if (mask & (1 << player)) continue;
-      values[player] += weight * (coalitionValues[mask | (1 << player)] - coalitionValues[mask]);
+  for (let sample = 0; sample < samples; sample += 1) {
+    const order = Array.from({ length: n }, (_, index) => index);
+    for (let index = n - 1; index > 0; index -= 1) {
+      const swap = Math.floor(random() * (index + 1));
+      [order[index], order[swap]] = [order[swap], order[index]];
+    }
+    let mask = 0;
+    let previous = finite(valueFn(0), 0);
+    for (const player of order) {
+      mask |= 1 << player;
+      const current = finite(valueFn(mask), 0);
+      values[player] += current - previous;
+      previous = current;
     }
   }
-  return { players: n, values: values.map(value => round(value)), total: round(sum(values)), grandCoalition: round(coalitionValues[size - 1]) };
+  const averaged = values.map(value => value / samples);
+  return {
+    players: n,
+    values: averaged.map(value => round(value)),
+    total: round(sum(averaged)),
+    exact: false,
+    samples,
+  };
 }
 
 /**
@@ -237,32 +279,49 @@ export function speakerShapleyCredit(unitValues, synergy = 0.15) {
  *   absolute_i = swings_i / 2^(n-1)
  *   normalized_i = swings_i / sum_j swings_j
  *
- * q defaults to a simple majority of the total weight. The normalized index is
- * the share of pivotal influence; a zero-weight player has none.
+ * q defaults to a simple majority of the total weight. Exact enumeration for
+ * n <= 16; above that the swing probability is estimated from seeded random
+ * coalitions (mulberry32) so n = 25 stays instant. `exact` reports the path.
  */
-export function banzhafPower(weights, threshold) {
-  const w = (Array.isArray(weights) ? weights : []).map(value => Math.max(0, finite(value, 0))).slice(0, 20);
+export function banzhafPower(weights, threshold, options = {}) {
+  const w = (Array.isArray(weights) ? weights : []).map(value => Math.max(0, finite(value, 0))).slice(0, MAX_COALITION_PLAYERS);
   const n = w.length;
-  if (!n) return { swings: [], absolute: [], normalized: [], threshold: 0, totalWeight: 0 };
+  if (!n) return { swings: [], absolute: [], normalized: [], threshold: 0, totalWeight: 0, exact: true };
   const totalWeight = sum(w);
   const quota = Math.max(1, finite(threshold, Math.floor(totalWeight / 2) + 1));
   const swings = new Array(n).fill(0);
-  for (let player = 0; player < n; player += 1) {
-    const others = Array.from({ length: n }, (_, index) => index).filter(index => index !== player);
-    const combinations = 1 << others.length;
-    for (let mask = 0; mask < combinations; mask += 1) {
-      let coalitionWeight = 0;
-      others.forEach((other, bit) => { if (mask & (1 << bit)) coalitionWeight += w[other]; });
-      if (coalitionWeight < quota && coalitionWeight + w[player] >= quota) swings[player] += 1;
+  if (n <= EXACT_COALITION_PLAYER_LIMIT) {
+    for (let player = 0; player < n; player += 1) {
+      const others = Array.from({ length: n }, (_, index) => index).filter(index => index !== player);
+      const combinations = 1 << others.length;
+      for (let mask = 0; mask < combinations; mask += 1) {
+        let coalitionWeight = 0;
+        others.forEach((other, bit) => { if (mask & (1 << bit)) coalitionWeight += w[other]; });
+        if (coalitionWeight < quota && coalitionWeight + w[player] >= quota) swings[player] += 1;
+      }
+    }
+  } else {
+    const samples = clamp(Math.trunc(finite(options.samples, 2048)), 32, 50_000);
+    const random = mulberry32(finite(options.seed, 42));
+    for (let player = 0; player < n; player += 1) {
+      let hits = 0;
+      for (let sample = 0; sample < samples; sample += 1) {
+        let coalitionWeight = 0;
+        for (let other = 0; other < n; other += 1) if (other !== player && random() < 0.5) coalitionWeight += w[other];
+        if (coalitionWeight < quota && coalitionWeight + w[player] >= quota) hits += 1;
+      }
+      swings[player] = hits / samples;
     }
   }
   const totalSwings = sum(swings);
+  const exact = n <= EXACT_COALITION_PLAYER_LIMIT;
   return {
     swings,
-    absolute: swings.map(value => round(value / 2 ** Math.max(0, n - 1))),
+    absolute: swings.map(value => round(exact ? value / 2 ** Math.max(0, n - 1) : value)),
     normalized: swings.map(value => (totalSwings ? round(value / totalSwings) : 0)),
     threshold: quota,
     totalWeight,
+    exact,
   };
 }
 
@@ -327,7 +386,7 @@ export function squirrelDivergence(motionEmbedding, definitionEmbedding, thresho
   const paddedMotion = Array.from({ length }, (_, index) => motion[index] ?? 0);
   const paddedDefinition = Array.from({ length }, (_, index) => definition[index] ?? 0);
   const p = softmax(paddedMotion);
-  const q = softmax(paddedDefinition).map(value => Math.max(value, 1e-9));
+  const q = softmax(paddedDefinition).map(value => Math.max(value, 1e-12));
   const qTotal = sum(q);
   const kl = Math.max(0, sum(p.map((value, index) => (value > EPS ? value * Math.log(value / (q[index] / qTotal)) : 0))));
   const normP = Math.sqrt(sum(p.map(value => value * value)));
@@ -343,24 +402,36 @@ export function squirrelDivergence(motionEmbedding, definitionEmbedding, thresho
 /**
  * Optimal speech seconds per contention:
  *
- *   max sum_i w_i ln(1 + t_i)   subject to   sum_i t_i = T, t_i >= 0
+ *   max sum_i w_i ln(1 + t_i)   subject to   sum_i t_i = T, t_i >= t_min
  *
- * The Lagrangian gives w_i / (1 + t_i) = lambda, so t_i = max(0, w_i/lambda - 1).
- * lambda is found by bisection to exhaust exactly T seconds (BP constructive
- * speech T = 420 s). Concave utility means time is spread, but a contention
- * with double the weight gets more than double the marginal seconds.
+ * The Lagrangian gives w_i / (1 + t_i) = lambda for active contentions, so
+ * t_i = max(t_min, w_i/lambda - 1). lambda is found by bisection to exhaust
+ * exactly T seconds (BP constructive speech T = 420 s), and the returned
+ * `kktResidual` measures max(|sum t - T|, active |w/(1+t) - lambda|) - the
+ * primal-dual optimality gap.
  */
-export function convexTimeAllocation(weights, totalSeconds = 420) {
+export function convexTimeAllocation(weights, totalSeconds = 420, options = {}) {
   const w = (Array.isArray(weights) ? weights : []).map(value => Math.max(0, finite(value, 0)));
   const total = Math.max(0, finite(totalSeconds, 420));
   const n = w.length;
-  if (!n) return { allocations: [], lambda: 0, objective: 0, total: 0 };
-  if (w.every(value => value <= EPS)) {
+  const minSeconds = Math.max(0, finite(options.minSeconds, 0));
+  if (!n) return { allocations: [], lambda: 0, objective: 0, total: 0, feasible: true, kktResidual: 0 };
+  if (total < n * minSeconds - 1e-12) {
     const even = total / n;
-    return { allocations: w.map(() => round(even)), lambda: 0, objective: 0, total: round(total) };
+    return {
+      allocations: w.map(() => round(even, 3)),
+      lambda: 0,
+      objective: round(sum(w.map(weight => weight * Math.log(1 + even)))),
+      total: round(total, 3),
+      feasible: false,
+      kktResidual: round(Math.abs(n * minSeconds - total)),
+    };
   }
-  const spent = lambda => sum(w.map(weight => Math.max(0, weight / Math.max(lambda, 1e-12) - 1)));
-  // spent(lambda) decreases from +infinity to 0, so [1e-12, max(w)] brackets T.
+  if (w.every(value => value <= EPS)) {
+    const even = Math.max(minSeconds, total / n);
+    return { allocations: w.map(() => round(even, 3)), lambda: 0, objective: 0, total: round(n * even, 3), feasible: true, kktResidual: round(Math.abs(n * even - total)) };
+  }
+  const spent = lambda => sum(w.map(weight => Math.max(minSeconds, weight / Math.max(lambda, 1e-12) - 1)));
   let low = 1e-12;
   let high = Math.max(...w);
   for (let iteration = 0; iteration < 200; iteration += 1) {
@@ -368,15 +439,21 @@ export function convexTimeAllocation(weights, totalSeconds = 420) {
     if (spent(middle) > total) low = middle; else high = middle;
   }
   const lambda = (low + high) / 2;
-  let allocations = w.map(weight => Math.max(0, weight / lambda - 1));
+  const allocations = w.map(weight => Math.max(minSeconds, weight / lambda - 1));
   const allocated = sum(allocations);
-  if (allocated > EPS && Math.abs(allocated - total) > 1e-9) allocations = allocations.map(value => value * (total / allocated));
   const objective = sum(w.map((weight, index) => weight * Math.log(1 + allocations[index])));
+  const totalResidual = Math.abs(allocated - total);
+  const lambdaResidual = Math.max(0, ...w.map((weight, index) => {
+    const ratio = weight / (1 + allocations[index]);
+    return allocations[index] > minSeconds + 1e-9 ? Math.abs(ratio - lambda) : Math.max(0, ratio - lambda);
+  }));
   return {
     allocations: allocations.map(value => round(value, 3)),
     lambda: round(lambda),
     objective: round(objective),
-    total: round(sum(allocations), 3),
+    total: round(allocated, 3),
+    feasible: true,
+    kktResidual: round(Math.max(totalResidual, lambdaResidual)),
   };
 }
 

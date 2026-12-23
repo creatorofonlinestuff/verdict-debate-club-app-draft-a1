@@ -35,22 +35,31 @@ import {
  * A^T, i.e. x solves A^T x = lambda x.
  *
  * Power iteration on A^T is run in L2 and the result is L1-normalised so the
- * scores read as shares of total influence (they sum to 1). On a graph with no
- * edges every node is equally central.
+ * scores read as shares of total influence (they sum to 1). A nilpotent graph
+ * (a DAG has lambda_max = 0) has no meaningful eigenvector, so it falls back
+ * to in-degree centrality instead of returning a zero vector. On a graph with
+ * no edges every node is equally central.
  */
 export function spectralCentrality(rawGraph) {
   const graph = normalizeGraph(rawGraph);
   const n = graph.ids.length;
-  if (!n) return { scores: {}, topNodeId: null, iterations: 0, converged: true };
+  if (!n) return { scores: {}, topNodeId: null, iterations: 0, converged: true, basis: 'uniform' };
   const adjacency = adjacencyMatrix(graph);
   const influence = adjacency.map((row, i) => row.map((_, j) => adjacency[j][i]));
-  const { vector, iterations, converged } = powerIteration(influence, { maxIterations: 300 });
+  const { vector, eigenvalue, iterations, converged } = powerIteration(influence, { maxIterations: 300 });
   const hasEdges = graph.edges.length > 0;
-  const normalized = hasEdges ? l1Normalize(vector) : graph.ids.map(() => 1 / n);
+  const inDegree = graph.ids.map((_, column) => sum(adjacency.map(row => row[column])));
+  // lambda_max ~ 0 means the graph is nilpotent (DAG): the power iteration
+  // vector is numerical noise, so use in-degree instead of 0/0.
+  const hasSpectralSignal = hasEdges && Math.abs(eigenvalue) > 1e-9 && l2Norm(vector) > EPS;
+  const basis = hasSpectralSignal ? 'eigenvector' : hasEdges ? 'in-degree' : 'uniform';
+  const normalized = basis === 'eigenvector'
+    ? l1Normalize(vector)
+    : basis === 'in-degree' ? l1Normalize(inDegree) : graph.ids.map(() => 1 / n);
   const scores = Object.fromEntries(graph.ids.map((id, index) => [id, round(normalized[index])]));
   let topNodeId = graph.ids[0];
   for (const id of graph.ids) if (scores[id] > scores[topNodeId]) topNodeId = id;
-  return { scores, topNodeId, iterations, converged };
+  return { scores, topNodeId, iterations, converged, basis };
 }
 
 // ---------------------------------------------------------------------------
@@ -69,7 +78,7 @@ export function spectralCentrality(rawGraph) {
 export function dampedPageRank(rawGraph, damping = 0.85) {
   const graph = normalizeGraph(rawGraph);
   const n = graph.ids.length;
-  if (!n) return { scores: {}, iterations: 0, converged: true, damping: 0 };
+  if (!n) return { scores: {}, iterations: 0, converged: true, damping: 0, total: 0, residual: 0 };
   const alpha = clamp(damping, 0, 0.99);
   const adjacency = adjacencyMatrix(graph);
   const outDegree = adjacency.map(row => sum(row));
@@ -91,7 +100,9 @@ export function dampedPageRank(rawGraph, damping = 0.85) {
     if (delta < 1e-12) { converged = true; iterations += 1; break; }
   }
   const scores = Object.fromEntries(graph.ids.map((id, index) => [id, round(vector[index])]));
-  return { scores, iterations, converged, damping: alpha };
+  const total = sum(vector);
+  // residual is measured before rounding, so the sum-to-one invariant is exact.
+  return { scores, iterations, converged, damping: alpha, total: round(total), residual: Math.abs(total - 1) };
 }
 
 // ---------------------------------------------------------------------------
@@ -104,8 +115,10 @@ export function dampedPageRank(rawGraph, damping = 0.85) {
  *   x_i = sum_k beta^k (A^k)_{ij} + 1,  beta < 1 / lambda_max
  *
  * beta defaults to 0.85 / max(1, max row sum), which Gershgorin guarantees is
- * inside the radius. Scores are L1-normalised; the iteration count records how
- * many matrix-vector products were needed.
+ * inside the radius. A caller may lower beta but never raise it: larger values
+ * converge too slowly for a bounded serverless solver. Scores are
+ * L1-normalised; the iteration count records how many matrix-vector products
+ * were needed.
  */
 export function katzAttenuation(rawGraph, betaInput) {
   const graph = normalizeGraph(rawGraph);
@@ -113,7 +126,7 @@ export function katzAttenuation(rawGraph, betaInput) {
   if (!n) return { scores: {}, beta: 0, iterations: 0, converged: true };
   const adjacency = adjacencyMatrix(graph);
   const maxRowSum = Math.max(1, ...adjacency.map(row => sum(row)));
-  const beta = clamp(finite(betaInput, 0.85 / maxRowSum), 0, 0.99 / maxRowSum);
+  const beta = clamp(finite(betaInput, 0.85 / maxRowSum), 0, 0.85 / maxRowSum);
   const influence = adjacency.map((row, i) => row.map((_, j) => adjacency[j][i]));
   let vector = new Array(n).fill(1);
   let converged = false;
@@ -294,6 +307,9 @@ export function minCutBottleneck(rawGraph, sourceIdsInput, sinkIdsInput) {
     return { maxFlow: 0, minCutValue: 0, cutEdges: [], bottleneckEdge: null, connected: false, reachableIds: [], iterations: 0 };
   }
   const totalCapacity = graph.edges.reduce((total, edge) => total + edge.weight, 0) || 1;
+  if (totalCapacity <= EPS) {
+    return { maxFlow: 0, minCutValue: 0, cutEdges: [], bottleneckEdge: null, connected: false, reachableIds: [], iterations: 0 };
+  }
   const size = n + 2;
   const source = n;
   const sink = n + 1;

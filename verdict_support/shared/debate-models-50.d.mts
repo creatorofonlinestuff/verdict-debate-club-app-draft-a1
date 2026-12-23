@@ -34,11 +34,11 @@ export type NormalizedGraphEdge = {
 // ---------------------------------------------------------------------------
 
 export function spectralCentrality(graph: ArgumentGraphInput): {
-  scores: NumericMap; topNodeId: string | null; iterations: number; converged: boolean;
+  scores: NumericMap; topNodeId: string | null; iterations: number; converged: boolean; basis: 'eigenvector' | 'in-degree' | 'uniform';
 };
 
 export function dampedPageRank(graph: ArgumentGraphInput, damping?: number): {
-  scores: NumericMap; iterations: number; converged: boolean; damping: number;
+  scores: NumericMap; iterations: number; converged: boolean; damping: number; total: number; residual: number;
 };
 
 export function katzAttenuation(graph: ArgumentGraphInput, beta?: number): {
@@ -106,6 +106,8 @@ export function counterfactualDrop(graph: ArgumentGraphInput, scoreFn?: (graph: 
 // ---------------------------------------------------------------------------
 
 export const BP_TEAMS: readonly string[];
+export const EXACT_COALITION_PLAYER_LIMIT: number;
+export const MAX_COALITION_PLAYERS: number;
 
 export function bpNashBestResponse(pairwiseScores: Record<string, Record<string, number> | number> | Record<string, number>): {
   scores: Record<string, Record<string, number>>;
@@ -127,16 +129,16 @@ export function logitQRE(utilities: Record<string, number[]> | number[][], lambd
   converged: boolean;
 };
 
-export function shapleyValue(playerCount: number, valueFn: (mask: number) => number): {
-  players: number; values: number[]; total: number; grandCoalition?: number;
+export function shapleyValue(playerCount: number, valueFn: (mask: number) => number, options?: { samples?: number; seed?: number }): {
+  players: number; values: number[]; total: number; grandCoalition?: number; exact: boolean; samples?: number;
 };
 
 export function speakerShapleyCredit(unitValues: number[], synergy?: number): ReturnType<typeof shapleyValue> & {
   synergy: number; inputTotal: number;
 };
 
-export function banzhafPower(weights: number[], threshold?: number): {
-  swings: number[]; absolute: number[]; normalized: number[]; threshold: number; totalWeight: number;
+export function banzhafPower(weights: number[], threshold?: number, options?: { samples?: number; seed?: number }): {
+  swings: number[]; absolute: number[]; normalized: number[]; threshold: number; totalWeight: number; exact: boolean;
 };
 
 export function poiSignalingThreshold(input?: {
@@ -150,8 +152,8 @@ export function squirrelDivergence(motionEmbedding: number[], definitionEmbeddin
   kl: number; flagged: boolean; threshold: number; cosine: number;
 };
 
-export function convexTimeAllocation(weights: number[], totalSeconds?: number): {
-  allocations: number[]; lambda: number; objective: number; total: number;
+export function convexTimeAllocation(weights: number[], totalSeconds?: number, options?: { minSeconds?: number }): {
+  allocations: number[]; lambda: number; objective: number; total: number; feasible: boolean; kktResidual: number;
 };
 
 export function whipRegretBound(concessionLosses: number[], options?: { actions?: number }): {
@@ -186,11 +188,11 @@ export function coalitionCoreStability(
 // ---------------------------------------------------------------------------
 
 export function bradleyTerryDavidson(matches: Array<{ a?: string; b?: string; winner?: string; loser?: string; outcome?: string; result?: string }>, options?: { tieNu?: number; learningRate?: number; l2?: number }): {
-  ratings: NumericMap; logLikelihood: number; iterations: number; converged: boolean; players?: number;
+  ratings: NumericMap; logLikelihood: number; iterations: number; converged: boolean; monotone: boolean; players?: number;
 };
 
 export function judgeIrt2pl(responses: Array<{ judgeId?: string; judge?: string; teamId?: string; team?: string; subject?: string; score?: number; correct?: number; win?: number }>, options?: { learningRate?: number; l2?: number }): {
-  ability: NumericMap; harshness: NumericMap; discrimination: NumericMap; logLikelihood: number; iterations: number;
+  ability: NumericMap; harshness: NumericMap; discrimination: NumericMap; logLikelihood: number; iterations: number; monotone: boolean;
 };
 
 export function glicko2Update(player: { rating?: number; rd?: number; volatility?: number }, opponents: Array<{ rating?: number; rd?: number; score?: number }>, options?: { tau?: number }): {
@@ -228,8 +230,8 @@ export function blossomMaximumMatching(vertexCount: number, edges: Array<{ a?: n
   pairs: Array<{ a: number; b: number }>; unmatched: number[]; cardinality: number; edges: number;
 };
 
-export function swissBlossomPairing(teams: Array<{ id?: string; teamId?: string; power?: number; points?: number; score?: number }>, options?: { byeId?: string }): {
-  pairs: Array<{ a: string; b: string; spread: number }>; bye: string | null; threshold: number; maxSpread: number; perfect?: boolean;
+export function swissBlossomPairing(teams: Array<{ id?: string; teamId?: string; power?: number; points?: number; score?: number }>, options?: { byeId?: string; previousPairs?: Array<[string, string] | { a?: string; b?: string; teamA?: string; teamB?: string }>; previousByes?: string[] }): {
+  pairs: Array<{ a: string; b: string; spread: number }>; bye: string | null; threshold: number; maxSpread: number; perfect?: boolean; repeatPairings?: number;
 };
 
 export function minCostAssignment(costMatrix: number[][], options?: { columnCapacity?: number[] }): {
@@ -395,8 +397,14 @@ export function sanitizeFlowGraph(nodes: Array<Record<string, unknown>>, edges: 
 export function adaptivePrecisionBudget(workload: { nodes?: number; edges?: number }, options?: {
   budgetMs?: number; perIterationMs?: number; fixedMs?: number; targetIterations?: number;
 }): {
-  iterations: number; estimatedMs: number; budgetMs: number; withinBudget: boolean;
+  iterations: number; estimatedMs: number; budgetMs: number; withinBudget: boolean; budgetExceeded: boolean;
   tier: 'full' | 'sampled' | 'minimal'; costPerIteration: number; workload: { nodes: number; edges: number }; targetIterations: number;
+};
+
+export function runWithPrecisionBudget<T>(iterations: number, step: (index: number) => T, options?: {
+  budgetMs?: number; softLimitMs?: number; now?: () => number;
+}): {
+  completed: number; iterations: number; lastFeasibleIterate: T | null; elapsedMs: number; budgetMs: number; budgetExceeded: boolean;
 };
 
 export function kalmanClockSync(state: { offset?: number; drift?: number; covariance?: number[][] } | undefined, measurements: number[] | number, options?: {

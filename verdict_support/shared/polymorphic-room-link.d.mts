@@ -1,7 +1,7 @@
 // Types for shared/polymorphic-room-link.mjs (runtime is plain JS so the
 // Vercel serverless layer and the browser share one verifier).
 
-export type RoomRole = 'og' | 'oo' | 'cg' | 'co' | 'judge-chair' | 'judge-wing' | 'tab';
+export type RoomRole = 'og' | 'oo' | 'cg' | 'co' | 'judge-chair' | 'judge-wing' | 'tab' | 'spectator';
 
 export type RoomCapabilityPayload = {
   v: number;
@@ -32,6 +32,7 @@ export type ResolvedRoomPath = {
 
 export const ROOM_ROLES: readonly RoomRole[];
 export const ROLE_ALIASES: Readonly<Record<RoomRole, string>>;
+export const ROLE_FAMILIES: Readonly<Record<'debater' | 'judge' | 'chair' | 'tab' | 'spectator', readonly RoomRole[]>>;
 export const CAPABILITY_VERSION: number;
 export const DEFAULT_TTL_MS: number;
 export const MIN_SECRET_LENGTH: number;
@@ -40,6 +41,8 @@ export function sha256Bytes(bytes: Uint8Array): Uint8Array;
 export function sha256Hex(value: string): string;
 export function hmacSha256Hex(secret: string, message: string): string;
 export function constantTimeEqual(left: string, right: string): boolean;
+export function safeDecodeURIComponent(value: string): string | null;
+export function capabilityAllowsRole(capabilityRole: RoomRole | string, requiredRole: 'debater' | 'judge' | 'chair' | 'tab' | 'spectator' | string): boolean;
 export function base64UrlEncode(value: string | Uint8Array): string;
 export function base64UrlDecode(value: string): string | null;
 
@@ -58,3 +61,5 @@ export function verifyRoomCapability(token: string, secret: string, now?: number
 export function resolvePolymorphicRoomPath(path: string, secret: string, now?: number): ResolvedRoomPath | null;
 
 export function buildRoomHeaders(): Record<string, string>;
+
+export function neutralCapabilityResponse(): { status: 404; body: { error: string }; headers: Record<string, string> };

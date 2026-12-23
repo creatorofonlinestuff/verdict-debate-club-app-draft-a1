@@ -22,6 +22,7 @@ export {
   applyDeltaFlow,
   sanitizeFlowGraph,
   adaptivePrecisionBudget,
+  runWithPrecisionBudget,
   kalmanClockSync,
   ballotOutlierGuard,
   computeBackendDiagnostics,

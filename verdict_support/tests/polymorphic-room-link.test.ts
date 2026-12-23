@@ -93,7 +93,7 @@ test('canonical /room/:id routes stay resolvable without a role', () => {
 test('resolved routes forbid referrers and caching', () => {
   const headers = links.buildRoomHeaders();
   assert.equal(headers['Referrer-Policy'], 'no-referrer');
-  assert.equal(headers['Cache-Control'], 'no-store');
+  assert.equal(headers['Cache-Control'], 'no-store, no-cache, must-revalidate');
   assert.equal(headers['X-Robots-Tag'], 'noindex, nofollow');
   const capability = mint('cg');
   assert.deepEqual(capability.headers, headers);

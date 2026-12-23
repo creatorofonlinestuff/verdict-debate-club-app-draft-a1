@@ -90,27 +90,35 @@ export function sinkhornClashAlignment(rebuttalEmbeddings, warrantEmbeddings, op
   const maxIterations = clamp(Math.trunc(finite(options.iterations, 100)), 1, 1000);
   const alignmentThreshold = Math.max(0, finite(options.alignmentThreshold, 0.5));
   const cost = source.map(vector => target.map(other => clamp(1 - cosineSimilarity(vector, other), 0, 2)));
-  const kernel = cost.map(row => row.map(value => Math.exp(-value / epsilon)));
-  const rowMarginal = new Array(n).fill(1 / n);
-  const columnMarginal = new Array(m).fill(1 / m);
-  let u = new Array(n).fill(1 / n);
-  let v = new Array(m).fill(1 / m);
+
+  // Log-domain Sinkhorn-Knopp: scaling factors stay in log space, so
+  // exp(-C/epsilon) never underflows to 0 even for epsilon = 0.01.
+  const logSumExp = values => {
+    let maximum = -Infinity;
+    for (const value of values) if (value > maximum) maximum = value;
+    if (!Number.isFinite(maximum)) return maximum;
+    let accumulator = 0;
+    for (const value of values) accumulator += Math.exp(value - maximum);
+    return maximum + Math.log(accumulator);
+  };
+  const logKernel = cost.map(row => row.map(value => -value / epsilon));
+  const logRowMarginal = new Array(n).fill(-Math.log(n));
+  const logColumnMarginal = new Array(m).fill(-Math.log(m));
+  let logU = new Array(n).fill(0);
+  let logV = new Array(m).fill(0);
   let iterations = 0;
   for (; iterations < maxIterations; iterations += 1) {
-    const previous = [...u, ...v];
-    u = u.map((_, index) => {
-      const denominator = sum(kernel[index].map((value, column) => value * v[column]));
-      return denominator > EPS ? rowMarginal[index] / denominator : 0;
-    });
-    v = v.map((_, column) => {
-      let denominator = 0;
-      for (let row = 0; row < n; row += 1) denominator += kernel[row][column] * u[row];
-      return denominator > EPS ? columnMarginal[column] / denominator : 0;
-    });
-    const delta = Math.max(...[...u, ...v].map((value, index) => Math.abs(value - previous[index])));
+    const previousU = [...logU];
+    const previousV = [...logV];
+    logU = logU.map((_, row) => logRowMarginal[row] - logSumExp(logKernel[row].map((value, column) => value + logV[column])));
+    logV = logV.map((_, column) => logColumnMarginal[column] - logSumExp(logKernel.map((row, index) => row[column] + logU[index])));
+    const delta = Math.max(
+      ...logU.map((value, index) => Math.abs(value - previousU[index])),
+      ...logV.map((value, index) => Math.abs(value - previousV[index])),
+    );
     if (delta < 1e-12) { iterations += 1; break; }
   }
-  const plan = kernel.map((row, i) => row.map((value, j) => u[i] * value * v[j]));
+  const plan = logKernel.map((row, i) => row.map((value, j) => Math.exp(value + logU[i] + logV[j])));
   const emd = sum(plan.map((row, i) => sum(row.map((value, j) => value * cost[i][j]))));
   const bestMatches = plan.map(row => row.indexOf(Math.max(...row)));
   const bestProbabilities = plan.map(row => Math.max(...row));
@@ -223,7 +231,7 @@ export function hmmSpeechPhaseSegmentation(features, options = {}) {
 export function hawkesBurstIntensity(eventTimes, parameters = {}, atTime) {
   const mu = Math.max(0, finite(parameters.mu, 0.1));
   const beta = Math.max(1e-3, finite(parameters.beta, 1.2));
-  const alpha = clamp(finite(parameters.alpha, 0.6), 0, beta * 0.95);
+  const alpha = clamp(finite(parameters.alpha, 0.6), 0, beta * 0.998);
   const times = (Array.isArray(eventTimes) ? eventTimes : []).map(value => Math.max(0, finite(value, 0))).sort((left, right) => left - right);
   const t = Math.max(0, finite(atTime, times.length ? times[times.length - 1] : 0));
   let intensity = mu;
