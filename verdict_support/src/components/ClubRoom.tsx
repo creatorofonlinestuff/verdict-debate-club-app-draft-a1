@@ -424,6 +424,7 @@ export function ClubRoom() {
     const id = window.setInterval(() => {
       const current = roundRef.current;
       if (!current || current.hostSeatId === seat.id) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       const mine = current.participants.find(entry => entry.id === seat.id);
       if (!mine || mine.role === 'spectator') return;
       if (monotonicNow() - (current.lastHostHeartbeatMonoMs || 0) <= HOST_LEASE_TIMEOUT_MS) return;
