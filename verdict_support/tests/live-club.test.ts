@@ -4,7 +4,7 @@ import {
   CLUB_SCHEMA, applyClubOperation, clubTimerSnapshot, consumeRateLimit, createClubRound, createLocalClubTransport,
   createRoomCode, createSeat, createSupabaseClubTransport, drainClubEvents, drainClubOperations, isRoomExpired,
   loadClubRound, normalizeRoomCode, parsePanelMessage, pruneExpiredRooms, queueClubEvent, queueClubOperation,
-  realtimeChannelStats, reconnectDelay, redactClubStateFor, reduceClubEvent, roomCapacity, sanitizeClubState, saveClubRound, timerElapsed,
+  preferSnapshot, realtimeChannelStats, reconnectDelay, redactClubStateFor, reduceClubEvent, roomCapacity, sanitizeClubState, saveClubRound, shouldAnswerSnapshot, timerElapsed,
   type ClubEvent, type ClubMessage, type ClubOperation, type ClubPanelBallot, type ClubRoundState,
 } from '../src/lib/liveClub.ts';
 import { ResilientStorage, type StorageLike } from '../src/lib/resilientStorage.ts';
@@ -321,6 +321,27 @@ test('a panel without a database round fails closed instead of using a public to
   assert.ok(blocked.length >= 1);
   assert.match(blocked[0], /private judge channel|No private judge channel/i);
   transport.close();
+});
+
+test('snapshot precedence never lets a cold fork replace a real room', () => {
+  const base = round();
+  const hostId = base.hostSeatId;
+  const older = { ...base, revision: base.revision + 1 };
+  const newer = { ...base, revision: base.revision + 2 };
+  assert.equal(preferSnapshot(older, newer), true);
+  assert.equal(preferSnapshot(newer, older), false);
+  // Equal revision: the room with more seated participants wins.
+  const crowded = { ...older, participants: [...older.participants, { ...older.participants[0], id: 'seat-extra' }] };
+  assert.equal(preferSnapshot(older, crowded), true);
+  assert.equal(preferSnapshot(crowded, older), false);
+  // Equal revision and field: the fresher snapshot wins.
+  assert.equal(preferSnapshot(older, { ...older, updatedAtMs: older.updatedAtMs + 1 }), true);
+  // Only the canonical host answers an older fork, and only while it disagrees.
+  const fork = { ...base, revision: 0, hostSeatId: 'seat-wing' };
+  assert.equal(shouldAnswerSnapshot(base, fork, hostId), true);
+  assert.equal(shouldAnswerSnapshot(base, fork, 'seat-wing'), false);
+  assert.equal(shouldAnswerSnapshot(base, { ...fork, hostSeatId: hostId }, hostId), false);
+  assert.equal(shouldAnswerSnapshot(fork, base, 'seat-wing'), false, 'the fork adopts the real room instead of answering');
 });
 
 test('closing a transport removes every channel it registered', () => {

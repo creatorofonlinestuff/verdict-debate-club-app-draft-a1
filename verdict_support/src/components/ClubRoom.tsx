@@ -5,7 +5,7 @@ import type { FlowCard } from '../lib/flow';
 import {
   CLUB_ROLES, CLUB_SCHEMA, applyClubOperation, clubTimerSnapshot, consumeRateLimit, createClubRound,
   createLocalClubTransport, createRoomCode, createSeat, createSupabaseClubTransport, drainClubOperations,
-  loadClubRound, normalizeRoomCode, pruneExpiredRooms, queueClubOperation, realtimeChannelStats, reduceClubEvent, saveClubRound,
+  loadClubRound, normalizeRoomCode, preferSnapshot, pruneExpiredRooms, queueClubOperation, realtimeChannelStats, reduceClubEvent, saveClubRound, shouldAnswerSnapshot,
   type ClubEvent, type ClubFlowNode, type ClubFormatId, type ClubMessage, type ClubOperation,
   type ClubPanelBallot, type ClubPanelMessage, type ClubRole, type ClubRoundState, type ClubSeat, type ClubTransport,
   type ClubTransportStatus,
@@ -122,10 +122,13 @@ export function ClubRoom() {
       const current = roundRef.current;
       if (!current) return;
       if (message.kind === 'snapshot') {
-        if (message.state.revision > current.revision || (message.state.revision === current.revision && message.state.updatedAtMs > current.updatedAtMs)) {
+        if (preferSnapshot(current, message.state)) {
           roundRef.current = message.state;
           setRound(message.state);
           saveClubRound(message.state);
+        } else if (shouldAnswerSnapshot(current, message.state, seat.id)) {
+          // A cold joiner announced an older fork: answer with the canonical room.
+          transportRef.current?.send({ schema: CLUB_SCHEMA, roomCode: current.roomCode, senderId: seat.id, kind: 'snapshot', state: current, sentAtMs: Date.now() });
         }
         return;
       }
@@ -289,7 +292,9 @@ export function ClubRoom() {
     const player = createSeat({ ...seat, name: nameDraft, role: roleDraft, nowMs: Date.now() });
     setSeat(player);
     const existing = loadClubRound(code);
-    const next = existing ?? createClubRound({ roomCode: code, motion: motionDraft, formatId: formatDraft, host: player });
+    // A cold joiner has no local room. Start provisional (no host, revision 0)
+    // so the real room's snapshot always wins instead of forking the code.
+    const next = existing ?? { ...createClubRound({ roomCode: code, motion: motionDraft, formatId: formatDraft, host: player }), hostSeatId: '', revision: 0 };
     commit(next, player);
   }
 

@@ -800,6 +800,28 @@ export function createLocalClubTransport(roomCode: string, onMessage: (message: 
   };
 }
 
+/**
+ * Total order for room snapshots: revision, then seated participants, then
+ * freshness. It prevents a cold joiner's empty fork from replacing a real room.
+ */
+export function preferSnapshot(current: ClubRoundState, incoming: ClubRoundState): boolean {
+  if (!current || !incoming) return false;
+  if (incoming.revision !== current.revision) return incoming.revision > current.revision;
+  if (incoming.participants.length !== current.participants.length) return incoming.participants.length > current.participants.length;
+  return incoming.updatedAtMs > current.updatedAtMs;
+}
+
+/**
+ * A cold joiner starts its own low-revision room (it has no local storage).
+ * The canonical host answers that fork with the real snapshot; everyone else
+ * stays quiet so the exchange terminates.
+ */
+export function shouldAnswerSnapshot(current: ClubRoundState, incoming: ClubRoundState, actorId: string): boolean {
+  return current.hostSeatId === actorId
+    && incoming.hostSeatId !== current.hostSeatId
+    && !preferSnapshot(current, incoming);
+}
+
 // Debug surface for the reconnection audit: it counts live Supabase channels,
 // never payloads. Exposed on window by ClubRoom in every environment.
 const activeRealtimeChannels = new Set<string>();
