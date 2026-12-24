@@ -1,0 +1,22 @@
+{
+  "name": "OpenCode Cloud Host",
+  "image": "https://microsoft.com",
+  "features": {
+    "ghcr.io/devcontainers/features/github-cli:1": {}
+  },
+  "postCreateCommand": "curl -fsSL https://opencode.ai | bash && [ -f package.json ] && npm install || true",
+  "postStartCommand": "nohup ~/.opencode/bin/opencode serve --hostname 0.0.0.0 --port 4096 > /tmp/opencode.log 2>&1 &",
+  "forwardPorts":,
+  "portsAttributes": {
+    "4096": {
+      "label": "OpenCode Server",
+      "visibility": "public"
+    }
+  },
+  "secrets": {
+    "OPENCODE_SERVER_PASSWORD": { "description": "Custom OpenCode Server Password" },
+    "NVIDIA_API_KEY": { "description": "Free NVIDIA NIM key" },
+    "CEREBRAS_API_KEY": { "description": "Free Cerebras key" },
+    "GEMINI_API_KEY": { "description": "Free Google AI Studio key" }
+  }
+}

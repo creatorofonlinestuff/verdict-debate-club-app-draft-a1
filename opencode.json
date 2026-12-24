@@ -1,0 +1,39 @@
+{
+  "$schema": "https://opencode.ai",
+  "plugin": ["opencode-dynamic-context-pruning"],
+  "model": "nvidia/deepseek-ai/deepseek-v4",
+  "mcp": {
+    "servers": {
+      "context7": {
+        "type": "remote",
+        "url": "https://context7.com"
+      }
+    }
+  },
+  "provider": {
+    "nvidia": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "NVIDIA NIM (Free)",
+      "options": {
+        "baseURL": "https://nvidia.com",
+        "apiKey": "{env:NVIDIA_API_KEY}"
+      },
+      "models": {
+        "deepseek-ai/deepseek-v4": { "name": "DeepSeek V4 (NVIDIA)" },
+        "qwen/qwen3-coder-480b-a35b-instruct": { "name": "Qwen3 Coder 480B (NVIDIA)" },
+        "moonshotai/kimi-k3-instruct": { "name": "Kimi K3 (NVIDIA)" }
+      }
+    },
+    "cerebras": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Cerebras (1M/day Free)",
+      "options": {
+        "baseURL": "https://cerebras.ai",
+        "apiKey": "{env:CEREBRAS_API_KEY}"
+      },
+      "models": {
+        "qwen-3-coder-480b": { "name": "Qwen3 Coder (Cerebras Fast)" }
+      }
+    }
+  }
+}
